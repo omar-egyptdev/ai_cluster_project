@@ -1247,6 +1247,60 @@ function formatMoney(value){
 const balanceAnimationStates = new WeakMap();
 const balanceStatusTimers = new WeakMap();
 
+let billingProjection = null;
+let billingProjectionTimer = null;
+
+function positiveAccountPoolCents(){
+  let total=0n;
+  for(const account of bankAccounts){
+    try{const cents=moneyToCents(account.balance);if(cents>0n)total+=cents;}catch(e){}
+  }
+  return total;
+}
+function projectedMoney(value){
+  const base=moneyToCents(value);
+  const projection=billingProjection;
+  if(!projection || base<=0n || projection.rateCents<=0n || projection.poolCents<=0n) return moneyCentsToText(base);
+  const elapsed=BigInt(Math.max(0,Math.floor((Date.now()-projection.startedAt)/1000)));
+  if(elapsed===0n)return moneyCentsToText(base);
+  const debit=(projection.rateCents*elapsed*base)/projection.poolCents;
+  return moneyCentsToText(base>debit?base-debit:0n);
+}
+function projectedSystemTotal(values){
+  let total=0n;
+  for(const value of values){try{total+=moneyToCents(value);}catch(e){}}
+  const projection=billingProjection;
+  if(projection && projection.rateCents>0n){
+    const elapsed=BigInt(Math.max(0,Math.floor((Date.now()-projection.startedAt)/1000)));
+    const debit=projection.rateCents*elapsed;
+    total=total>debit?total-debit:0n;
+  }
+  return moneyCentsToText(total);
+}
+function setBillingProjection(data){
+  if(data && typeof data.powered==="boolean")fleetPowered=data.powered;
+  if(!data || data.powered===false || !fleetPowered){
+    billingProjection=null;
+    if(billingProjectionTimer){clearInterval(billingProjectionTimer);billingProjectionTimer=null;}
+    renderBalance();
+    return;
+  }
+  try{
+    const rateCents=moneyToCents(data.chargePerSecond ?? "0");
+    const poolCents=positiveAccountPoolCents();
+    billingProjection=rateCents>0n && poolCents>0n
+      ? {rateCents,poolCents,startedAt:Date.now()}
+      : null;
+  }catch(e){billingProjection=null;}
+  if(billingProjection && !billingProjectionTimer){
+    billingProjectionTimer=setInterval(()=>renderBalance(),1000);
+  }else if(!billingProjection && billingProjectionTimer){
+    clearInterval(billingProjectionTimer);billingProjectionTimer=null;
+  }
+  renderBalance();
+}
+
+
 function setBalanceUpdateStatus(el, from, to, completed){
   let statusId = null;
   if(el.id === "hero-balance") statusId = "hero-balance-status";
@@ -1477,6 +1531,7 @@ async function loadBankFromServer(){
     if(b.me) currentUser = b.me;
     bankAccounts.length = 0; bankAccounts.push(...(b.accounts||[]));
     bankTransactions.length = 0; bankTransactions.push(...(b.transactions||[]));
+    setBillingProjection(b.billing);
     renderBalance();
   }catch(e){
     if(requestId !== bankRefreshSequence) return;
@@ -1490,7 +1545,7 @@ function setStatus(text,warn){
 }
 
 function renderBalance(){
-  const bal = currentUser ? currentUser.balance : "0";
+  const bal = currentUser ? projectedMoney(currentUser.balance) : "0";
   const b = document.getElementById("badge-balance");
   if(b) animateBalanceValue(b, bal, formatMoney);
 
@@ -1517,7 +1572,7 @@ function renderBalance(){
   document.getElementById("bal-received").textContent = formatMoney(received);
   document.getElementById("bal-sent").textContent = formatMoney(sent);
 
-  const systemTotal = sumMoneyValues(bankAccounts.map(a=>a.balance));
+  const systemTotal = projectedSystemTotal(bankAccounts.map(a=>a.balance));
   document.getElementById("bal-system").textContent = formatMoney(systemTotal);
 }
 
@@ -1584,12 +1639,18 @@ function connectSSE(){
         if(data.type==="balance" && data.user && currentUser &&
            String(data.user.id)===String(currentUser.id)){
           currentUser.balance=String(data.user.balance);
+          const own=bankAccounts.find(item=>String(item.id)===String(currentUser.id));
+          if(own)own.balance=currentUser.balance;
           renderBalance();
           return;
         }
-        if(data.type==="balances" && Array.isArray(data.balances) && currentUser){
-          const own=data.balances.find(item=>String(item.id)===String(currentUser.id));
-          if(own){ currentUser.balance=String(own.balance); renderBalance(); return; }
+        if(data.type==="balances" && Array.isArray(data.balances)){
+          for(const item of data.balances){
+            const account=bankAccounts.find(existing=>String(existing.id)===String(item.id));
+            if(account)account.balance=String(item.balance);
+          }
+          const own=data.balances.find(item=>currentUser && String(item.id)===String(currentUser.id));
+          if(own){currentUser.balance=String(own.balance);renderBalance();return;}
         }
       }catch(e){}
       loadBankFromServer();
@@ -1598,7 +1659,7 @@ function connectSSE(){
       try{
         const data=JSON.parse(ev.data);
         const changed=fleetPowered !== (data.powered !== false);
-        fleetPowered=data.powered !== false;
+        setBillingProjection(data);
         if(data.systemBalance != null){
           const totalEl=document.getElementById("bal-system");
           if(totalEl) totalEl.textContent=formatMoney(data.systemBalance);
