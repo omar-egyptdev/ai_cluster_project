@@ -94,3 +94,11 @@ test("Vercel root status is independent of Neon and scheduler access is authenti
   assert.match(server, /timingSafeEqual/);
   assert.match(server, /api\/internal\/billing\/tick/);
 });
+
+test("CI smoke tests exercise the deployed Vercel and Cloudflare status endpoints", () => {
+  const workflow = read(".github/workflows/validate-cloud-migration.yml");
+  assert.match(workflow, /Smoke test Vercel preview status endpoint/);
+  assert.match(workflow, /atlas-cluster-control-git-cloud-migratio-6ee036-omar782projects\.vercel\.app/);
+  assert.match(workflow, /Smoke test deployed Cloudflare Worker/);
+  assert.match(workflow, /atlas-cloud-worker\.omar-refat7815\.workers\.dev\/health/);
+});
