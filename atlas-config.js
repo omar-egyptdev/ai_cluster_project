@@ -77,6 +77,7 @@
   };
 
   window.connectAtlasEvents = function () {
+    if (isLocal) return new EventSource("/api/stream");
     const listeners = new Map();
     let socket = null;
     let closed = false;
