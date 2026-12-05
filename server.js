@@ -14,9 +14,8 @@ const HOST = "0.0.0.0";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-if (!process.env.DATABASE_URL) {
-  console.error("FATAL: DATABASE_URL is not set. Add it to your .env file.");
-  process.exit(1);
+if (!process.env.DATABASE_URL && !process.env.VERCEL) {
+  console.error("DATABASE_URL is not set. Add it to your .env file before starting Atlas.");
 }
 
 const pool = new Pool({
@@ -40,10 +39,25 @@ let billingInFlight = false;
 /* ---------- SSE clients ---------- */
 const sseClients = new Set();
 
-function sseBroadcast(event, data) {
-  const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+async function sseBroadcast(event, data) {
+  const payload = \`event: \${event}\ndata: \${JSON.stringify(data)}\n\n\`;
   for (const res of sseClients) {
     try { res.write(payload); } catch (e) { sseClients.delete(res); }
+  }
+
+  const realtimeUrl = process.env.ATLAS_REALTIME_URL;
+  const publishSecret = process.env.ATLAS_INTERNAL_PUBLISH_SECRET;
+  if (realtimeUrl && publishSecret) {
+    try {
+      const response = await fetch(realtimeUrl.replace(/\/$/, "") + "/internal/publish", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": "Bearer " + publishSecret },
+        body: JSON.stringify({ event, data })
+      });
+      if (!response.ok) console.error("Realtime publish failed:", response.status);
+    } catch (error) {
+      console.error("Realtime publish failed:", error.message);
+    }
   }
 }
 
