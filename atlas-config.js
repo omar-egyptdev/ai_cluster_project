@@ -12,8 +12,24 @@
 
   window.atlasSitePath = function (path) {
     const value = String(path || "/");
-    const relative = value.replace(/^\/+/, "");
-    return config.siteBasePath + relative;
+    const origin = window.location.origin || new URL(window.location.href).origin;
+    const basePath = config.siteBasePath === "/"
+      ? ""
+      : "/" + config.siteBasePath.split("/").filter(Boolean).join("/");
+    const baseRoot = basePath ? basePath + "/" : "/";
+    const resolved = new URL(value, origin + baseRoot);
+
+    // Never rewrite external destinations or prefix the repository path twice.
+    if (resolved.origin !== origin) return resolved.href;
+    if (!basePath) return resolved.pathname + resolved.search + resolved.hash;
+
+    let pathname = resolved.pathname;
+    if (pathname === basePath) pathname = baseRoot;
+    else if (!pathname.startsWith(baseRoot)) {
+      pathname = baseRoot + pathname.replace(/^\/+/, "");
+    }
+
+    return pathname + resolved.search + resolved.hash;
   };
 
   window.atlasCurrentPath = function () {
