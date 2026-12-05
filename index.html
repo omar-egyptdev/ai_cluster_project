@@ -348,6 +348,21 @@
   .balancehero .herotop b{display:block;color:var(--text);font-size:var(--fs-md);font-weight:500}
   .balancehero .herotop small{display:block;color:var(--text-faint);font-size:var(--fs-xs);margin-top:3px}
   .balance-big{font-family:var(--font-mono);font-variant-numeric:tabular-nums;font-size:44px;font-weight:500;letter-spacing:-.025em;line-height:1;color:var(--text);margin:6px 0 8px;word-break:break-word}
+
+  .balance-counting{
+    color:var(--accent)!important;
+    text-shadow:0 0 9px var(--accent-ring),0 0 22px var(--accent-ring);
+    animation:balance-count-glow 720ms ease-in-out infinite alternate;
+    will-change:color,text-shadow,filter;
+  }
+  .balance-counting.balance-down{
+    color:var(--warn)!important;
+    text-shadow:0 0 9px rgba(209,162,74,.32),0 0 22px rgba(209,162,74,.24);
+  }
+  @keyframes balance-count-glow{
+    from{filter:brightness(1);text-shadow:0 0 5px var(--accent-ring)}
+    to{filter:brightness(1.28);text-shadow:0 0 18px var(--accent-ring),0 0 32px var(--accent-ring)}
+  }
   .balance-exact{font-size:var(--fs-xs);color:var(--text-faint);font-family:var(--font-mono);letter-spacing:0}
   .balance-actions{display:flex;gap:var(--sp-2);flex-wrap:wrap;margin-top:var(--sp-4)}
   .balancerow{display:flex;gap:var(--sp-4);align-items:center;padding:var(--sp-3) var(--sp-5);border-bottom:1px solid var(--border)}
@@ -1093,6 +1108,74 @@ function formatMoneyExact(n){
   return (neg ? "-$" : "$") + abs.toLocaleString("en-US", {minimumFractionDigits:2, maximumFractionDigits:2});
 }
 
+const balanceAnimationStates = new WeakMap();
+
+function animateBalanceValue(el, target, formatter) {
+  if (!el) return;
+  const next = Number(target);
+  if (!Number.isFinite(next)) return;
+
+  const previous = balanceAnimationStates.get(el);
+  const initialized = el.dataset.balanceInitialized === "1";
+  const displayed = previous ? previous.current : Number(el.dataset.balanceValue);
+
+  if (!initialized || !Number.isFinite(displayed)) {
+    if (previous && previous.frame) cancelAnimationFrame(previous.frame);
+    el.textContent = formatter(next);
+    el.dataset.balanceValue = String(next);
+    el.dataset.balanceInitialized = "1";
+    el.classList.remove("balance-counting", "balance-down");
+    balanceAnimationStates.set(el, { current: next, target: next, frame: 0 });
+    return;
+  }
+
+  if (previous && Math.abs(previous.target - next) < 0.001) return;
+
+  const from = displayed;
+  if (previous && previous.frame) cancelAnimationFrame(previous.frame);
+
+  if (Math.abs(next - from) < 0.001 ||
+      (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches)) {
+    el.textContent = formatter(next);
+    el.dataset.balanceValue = String(next);
+    el.classList.remove("balance-counting", "balance-down");
+    balanceAnimationStates.set(el, { current: next, target: next, frame: 0 });
+    return;
+  }
+
+  const delta = Math.abs(next - from);
+  const duration = Math.min(2600, Math.max(850, 650 + Math.log10(delta + 1) * 150));
+  const state = { current: from, target: next, frame: 0 };
+  const startedAt = performance.now();
+
+  balanceAnimationStates.set(el, state);
+  el.classList.add("balance-counting");
+  el.classList.toggle("balance-down", next < from);
+
+  function tick(now) {
+    if (balanceAnimationStates.get(el) !== state) return;
+
+    const progress = Math.min(1, (now - startedAt) / duration);
+    const eased = 1 - Math.pow(1 - progress, 3);
+    const value = progress >= 1 ? next : from + (next - from) * eased;
+
+    state.current = value;
+    el.textContent = formatter(value);
+
+    if (progress < 1) {
+      state.frame = requestAnimationFrame(tick);
+    } else {
+      el.textContent = formatter(next);
+      state.current = next;
+      state.frame = 0;
+      el.dataset.balanceValue = String(next);
+      el.classList.remove("balance-counting", "balance-down");
+    }
+  }
+
+  state.frame = requestAnimationFrame(tick);
+}
+
 function redirectToLogin(){ window.location.href = "/login.html"; }
 async function apiFetch(url, opts){
   const r = await fetch(url, opts);
@@ -1139,6 +1222,7 @@ const bankTransactions = [];
 let netLatency=0.42, netLoss=0.003, maintenanceMode=false, paused=false, tick=0;
 let fleetPowered=true;
 let apiOnline=false;
+let bankRefreshSequence = 0;
 
 const LS_EVENTS="atlas-events-v1";
 const LS_THEME="atlas-theme";
@@ -1221,13 +1305,16 @@ async function loadStateFromServer(){
   route();
 }
 async function loadBankFromServer(){
+  const requestId = ++bankRefreshSequence;
   try{
     const b = await API.getBank();
+    if(requestId !== bankRefreshSequence) return;
     if(b.me) currentUser = b.me;
     bankAccounts.length = 0; bankAccounts.push(...(b.accounts||[]));
     bankTransactions.length = 0; bankTransactions.push(...(b.transactions||[]));
     renderBalance();
   }catch(e){
+    if(requestId !== bankRefreshSequence) return;
     if(e.message !== "not authenticated") console.error(e);
   }
 }
@@ -1240,7 +1327,7 @@ function setStatus(text,warn){
 function renderBalance(){
   const bal = currentUser && typeof currentUser.balance === "number" ? currentUser.balance : 0;
   const b = document.getElementById("badge-balance");
-  if(b) b.textContent = formatMoney(bal);
+  if(b) animateBalanceValue(b, bal, formatMoney);
 
   if(!currentUser){
     ["bal-username","bal-id","bal-received","bal-sent","bal-system","bal-amount","bal-exact"].forEach(id=>{
@@ -1250,8 +1337,8 @@ function renderBalance(){
   }
   document.getElementById("bal-username").textContent = currentUser.username;
   document.getElementById("bal-sub").textContent = "Signed in · Account #" + currentUser.id;
-  document.getElementById("bal-amount").textContent = formatMoney(bal);
-  document.getElementById("bal-exact").textContent = "Exact: " + formatMoneyExact(bal);
+  animateBalanceValue(document.getElementById("bal-amount"), bal, formatMoney);
+  animateBalanceValue(document.getElementById("bal-exact"), bal, value => "Exact: " + formatMoneyExact(value));
   document.getElementById("bal-id").textContent = "#" + currentUser.id;
 
   let received = 0, sent = 0;
