@@ -189,14 +189,15 @@ BEGIN
     WHERE balance > 0
   ),
   pool AS (
-    SELECT SUM(balance) AS total_balance
+    SELECT SUM(balance * 100) AS total_balance_cents
     FROM positive_accounts
   ),
   exact_shares AS (
     SELECT
       p.id,
       p.balance,
-      (v_charge_total * p.balance / NULLIF(pool.total_balance, 0)) AS exact_share
+      (p.balance * 100) * v_charge_total AS exact_cents_numerator,
+      pool.total_balance_cents
     FROM positive_accounts AS p
     CROSS JOIN pool
   ),
@@ -204,31 +205,30 @@ BEGIN
     SELECT
       id,
       balance,
-      exact_share,
-      TRUNC(exact_share, 2) AS base_debit,
-      exact_share - TRUNC(exact_share, 2) AS fractional_cent
+      TRUNC(exact_cents_numerator / NULLIF(total_balance_cents, 0)) AS base_cents,
+      MOD(exact_cents_numerator, NULLIF(total_balance_cents, 0)) AS fractional_remainder
     FROM exact_shares
   ),
   ranked_shares AS (
     SELECT
       id,
       balance,
-      base_debit,
-      fractional_cent,
+      base_cents,
+      fractional_remainder,
       ROW_NUMBER() OVER (
-        ORDER BY fractional_cent DESC, balance DESC, id ASC
+        ORDER BY fractional_remainder DESC, balance DESC, id ASC
       ) AS position,
-      SUM(base_debit) OVER () AS allocated
+      SUM(base_cents) OVER () AS allocated_cents
     FROM base_shares
   ),
   final_debits AS (
     SELECT
       id,
-      base_debit + CASE
-        WHEN position <= ((v_charge_total - allocated) * 100)::BIGINT
-          THEN 0.01::NUMERIC
-        ELSE 0::NUMERIC
-      END AS debit
+      (base_cents + CASE
+        WHEN position <= (v_charge_total - allocated_cents)
+          THEN 1
+        ELSE 0
+      END) / 100 AS debit
     FROM ranked_shares
   ),
   updated_accounts AS (
