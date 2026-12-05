@@ -60,18 +60,24 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          URL="https://atlas-cluster-control-git-cloud-migratio-6ee036-omar782projects.vercel.app/"
-          response=""
-          for attempt in $(seq 1 18); do
-            if response="$(curl --connect-timeout 10 --max-time 20 -fsS "$URL")"; then
-              break
-            fi
-            echo "Vercel preview is not ready yet (attempt $attempt/18)."
-            sleep 5
+          BASE="https://atlas-cluster-control-git-cloud-migratio-6ee036-omar782projects.vercel.app"
+          for route in "/" "/api/status"; do
+            body=""
+            code="000"
+            for attempt in $(seq 1 12); do
+              code="$(curl --connect-timeout 10 --max-time 20 -sS -o /tmp/atlas-vercel-response.txt -w '%{http_code}' "$BASE$route" || true)"
+              body="$(cat /tmp/atlas-vercel-response.txt 2>/dev/null || true)"
+              if [ "$code" = "200" ]; then break; fi
+              echo "Vercel route $route returned HTTP $code (attempt $attempt/12)."
+              sleep 5
+            done
+            echo "Vercel route $route returned HTTP $code"
+            printf '%s\n' "$body" | head -c 1000
+            echo
+            test "$code" = "200"
+            echo "$body" | grep -F '"status":"online"'
+            echo "$body" | grep -F 'This is the backend server of Atlas Cluster Control.'
           done
-          test -n "$response"
-          echo "$response" | grep -F '"status":"online"'
-          echo "$response" | grep -F 'This is the backend server of Atlas Cluster Control.'
 
       - name: Smoke test deployed Cloudflare Worker
         shell: bash
