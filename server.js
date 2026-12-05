@@ -81,7 +81,7 @@ async function pollBankBalanceChanges() {
     }
     if (snapshot !== bankBalanceSnapshot) {
       bankBalanceSnapshot = snapshot;
-      sseBroadcast("bank", { type: "balances_updated", source: "database" });
+      await sseBroadcast("bank", { type: "balances_updated", source: "database" });
     }
   } catch (e) {
     console.error("Bank balance monitor failed:", e.message);
@@ -135,126 +135,30 @@ async function runBillingTick() {
   if (billingInFlight) return;
   billingInFlight = true;
   try {
-    const { rows: clusters } = await pool.query("SELECT power, load FROM clusters");
-    // Fixed-point BigInt avoids scientific-notation parsing and Number precision loss.
-    const totalKWScaled = clusters.reduce((sum, cluster) => {
-      const envelope = parsePowerKWScaled(cluster.power);
-      const load = Number(cluster.load || 0);
-      const loadFactorScaled = 550_000n + BigInt(Math.round(4_500 * load));
-      return sum + (envelope * loadFactorScaled / POWER_SCALE);
-    }, 0n);
-    const chargeScaled = totalKWScaled * BigInt(POWER_RATE_PER_KWH) / 3600n;
-    const totalKW = formatScaledBigInt(totalKWScaled);
-    const charge = formatScaledBigInt(chargeScaled);
+    const { rows } = await pool.query("SELECT atlas_process_billing_tick() AS result");
+    let result = rows[0]?.result;
+    if (typeof result === "string") result = JSON.parse(result);
+    if (!result) throw new Error("Billing routine returned no result");
 
-    if (chargeScaled <= 0n) {
-      fleetPowered = true;
-      return;
+    fleetPowered = result.powered !== false;
+    if (result.balanceChanged) {
+      await sseBroadcast("bank", {
+        type: "balances_updated",
+        source: "billing",
+        balanceHash: result.balanceHash
+      });
     }
-
-    const client = await pool.connect();
-    try {
-      await client.query("BEGIN");
-
-      // Lock all accounts before calculating the proportional split so a
-      // concurrent deposit or transfer cannot change the balance pool midway.
-      await client.query("SELECT id FROM users ORDER BY id ASC FOR UPDATE");
-
-      const { rows: totals } = await client.query(
-        `SELECT
-           COALESCE(SUM(balance), 0) >= ROUND($1::numeric, 2) AS sufficient,
-           COALESCE(SUM(balance), 0)::text AS total_balance
-         FROM users
-         WHERE balance > 0`,
-        [charge]
-      );
-
-      if (!totals[0].sufficient) {
-        await client.query("ROLLBACK");
-        if (fleetPowered) {
-          fleetPowered = false;
-          sseBroadcast("billing", { powered: false, totalKW, chargePerSecond: charge });
-        }
-        return;
-      }
-
-      // Split the bill in proportion to each account's balance. Any fractional
-      // cent left from a prior tick is carried forward per account, preventing
-      // repeated rounding from favoring accounts with lower IDs.
-      // PostgreSQL NUMERIC keeps the calculations precise for very large balances.
-      await client.query(
-        `WITH positive_accounts AS (
-           SELECT id, balance, billing_remainder
-           FROM users
-           WHERE balance > 0
-         ),
-         total AS (
-           SELECT SUM(balance) AS amount
-           FROM positive_accounts
-         ),
-         adjusted_shares AS (
-           SELECT
-             p.id,
-             p.balance,
-             (ROUND($1::numeric, 2) * p.balance / NULLIF(t.amount, 0))
-               + p.billing_remainder AS adjusted_share
-           FROM positive_accounts p
-           CROSS JOIN total t
-         ),
-         base_shares AS (
-           SELECT
-             id,
-             balance,
-             adjusted_share,
-             TRUNC(adjusted_share, 2) AS base_debit,
-             adjusted_share - TRUNC(adjusted_share, 2) AS fractional_cent
-           FROM adjusted_shares
-         ),
-         ranked_shares AS (
-           SELECT
-             id,
-             balance,
-             adjusted_share,
-             base_debit,
-             fractional_cent,
-             ROW_NUMBER() OVER (
-               ORDER BY fractional_cent DESC, balance DESC, id ASC
-             ) AS position,
-             SUM(base_debit) OVER () AS allocated
-           FROM base_shares
-         ),
-         final_shares AS (
-           SELECT
-             id,
-             base_debit + CASE
-               WHEN position <= ((ROUND($1::numeric, 2) - allocated) * 100)
-                 THEN 0.01::numeric
-               ELSE 0::numeric
-             END AS debit,
-             adjusted_share
-           FROM ranked_shares
-         )
-         UPDATE users AS u
-         SET
-           balance = u.balance - f.debit,
-           billing_remainder = f.adjusted_share - f.debit
-         FROM final_shares AS f
-         WHERE u.id = f.id
-           AND (f.debit <> 0 OR u.billing_remainder <> f.adjusted_share - f.debit)`,
-        [charge]
-      );
-      await client.query("COMMIT");
-      if (!fleetPowered) fleetPowered = true;
-      sseBroadcast("bank", { type: "balances_updated", source: "billing" });
-      sseBroadcast("billing", { powered: true, totalKW, chargePerSecond: charge });
-    } catch (e) {
-      await client.query("ROLLBACK");
-      throw e;
-    } finally {
-      client.release();
+    if (result.processed) {
+      await sseBroadcast("billing", {
+        powered: fleetPowered,
+        totalKW: result.totalKW,
+        chargePerSecond: result.chargePerSecond,
+        chargeTotal: result.chargeTotal,
+        elapsedSeconds: result.elapsedSeconds
+      });
     }
-  } catch (e) {
-    console.error("Billing tick failed:", e.message);
+  } catch (error) {
+    console.error("Billing tick failed:", error.message);
   } finally {
     billingInFlight = false;
   }
@@ -803,7 +707,7 @@ async function handleBank(req, res, url) {
       [me.id, amount, `Deposit of $${amount.toLocaleString("en-US")}`]
     );
     const user = mapUser(updated.rows[0]);
-    sseBroadcast("bank", { type: "updated", user });
+    await sseBroadcast("bank", { type: "updated", user });
     return sendJson(res, 200, { ok: true, user });
   }
 
@@ -858,7 +762,7 @@ async function handleBank(req, res, url) {
       );
       await client.query("COMMIT");
 
-      sseBroadcast("bank", {
+      await sseBroadcast("bank", {
         type: "transfer",
         from: mapUser(updatedSender.rows[0]),
         to: mapUser(recv.rows[0])
@@ -934,7 +838,7 @@ async function handleApi(req, res, url) {
       );
       const { rows } = await pool.query("SELECT * FROM clusters WHERE id=$1", [b.id]);
       const created = mapCluster(rows[0]);
-      sseBroadcast("clusters", { type: "created", item: created });
+      await sseBroadcast("clusters", { type: "created", item: created });
       return sendJson(res, 201, created);
     }
     if (method === "PUT" && id) {
@@ -952,13 +856,13 @@ async function handleApi(req, res, url) {
       );
       const { rows } = await pool.query("SELECT * FROM clusters WHERE id=$1", [id]);
       const updated = mapCluster(rows[0]);
-      sseBroadcast("clusters", { type: "updated", item: updated });
+      await sseBroadcast("clusters", { type: "updated", item: updated });
       return sendJson(res, 200, updated);
     }
     if (method === "DELETE" && id) {
       const result = await pool.query("DELETE FROM clusters WHERE id=$1", [id]);
       if (result.rowCount === 0) return sendJson(res, 404, { error: "not found" });
-      sseBroadcast("clusters", { type: "deleted", id });
+      await sseBroadcast("clusters", { type: "deleted", id });
       return sendJson(res, 200, { ok: true, id });
     }
     return sendJson(res, 405, { error: "method not allowed" });
@@ -982,7 +886,7 @@ async function handleApi(req, res, url) {
       );
       const { rows } = await pool.query("SELECT * FROM vms WHERE id=$1", [b.id]);
       const created = mapVm(rows[0]);
-      sseBroadcast("vms", { type: "created", item: created });
+      await sseBroadcast("vms", { type: "created", item: created });
       return sendJson(res, 201, created);
     }
     if (method === "PUT" && id) {
@@ -1001,13 +905,13 @@ async function handleApi(req, res, url) {
       );
       const { rows } = await pool.query("SELECT * FROM vms WHERE id=$1", [id]);
       const updated = mapVm(rows[0]);
-      sseBroadcast("vms", { type: "updated", item: updated });
+      await sseBroadcast("vms", { type: "updated", item: updated });
       return sendJson(res, 200, updated);
     }
     if (method === "DELETE" && id) {
       const result = await pool.query("DELETE FROM vms WHERE id=$1", [id]);
       if (result.rowCount === 0) return sendJson(res, 404, { error: "not found" });
-      sseBroadcast("vms", { type: "deleted", id });
+      await sseBroadcast("vms", { type: "deleted", id });
       return sendJson(res, 200, { ok: true, id });
     }
     return sendJson(res, 405, { error: "method not allowed" });
@@ -1029,7 +933,7 @@ async function handleApi(req, res, url) {
       );
       const { rows } = await pool.query("SELECT * FROM nas_servers WHERE id=$1", [b.id]);
       const created = mapNas(rows[0]);
-      sseBroadcast("nas", { type: "created", item: created });
+      await sseBroadcast("nas", { type: "created", item: created });
       return sendJson(res, 201, created);
     }
     if (method === "PUT" && id) {
@@ -1046,13 +950,13 @@ async function handleApi(req, res, url) {
       );
       const { rows } = await pool.query("SELECT * FROM nas_servers WHERE id=$1", [id]);
       const updated = mapNas(rows[0]);
-      sseBroadcast("nas", { type: "updated", item: updated });
+      await sseBroadcast("nas", { type: "updated", item: updated });
       return sendJson(res, 200, updated);
     }
     if (method === "DELETE" && id) {
       const result = await pool.query("DELETE FROM nas_servers WHERE id=$1", [id]);
       if (result.rowCount === 0) return sendJson(res, 404, { error: "not found" });
-      sseBroadcast("nas", { type: "deleted", id });
+      await sseBroadcast("nas", { type: "deleted", id });
       return sendJson(res, 200, { ok: true, id });
     }
     return sendJson(res, 405, { error: "method not allowed" });
