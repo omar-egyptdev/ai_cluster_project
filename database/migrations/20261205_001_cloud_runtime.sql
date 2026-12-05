@@ -33,6 +33,7 @@ DECLARE
   v_previous_hash TEXT;
   v_balance_changed BOOLEAN := FALSE;
   v_account_count INTEGER := 0;
+  v_affected_balances JSONB := '[]'::JSONB;
 BEGIN
   SELECT fleet_powered, last_billed_at, last_balance_hash
     INTO v_was_powered, v_last_billed_at, v_previous_hash
@@ -52,6 +53,10 @@ BEGIN
     FOR UPDATE;
   END IF;
 
+  -- Lock accounts in a stable order so simultaneous transfers/deposits cannot
+  -- change the proportional pool while this tick is allocating the bill.
+  PERFORM id FROM users ORDER BY id ASC FOR UPDATE;
+
   SELECT
     COUNT(*)::INTEGER,
     COALESCE(SUM(balance), 0),
@@ -64,6 +69,9 @@ BEGIN
   -- Do not process the same wall-clock second more than once. If an alarm is
   -- delayed, charge elapsed powered seconds (bounded to avoid unbounded catch-up).
   IF date_trunc('second', COALESCE(v_last_billed_at, v_now - INTERVAL '1 second')) >= v_now THEN
+    UPDATE atlas_runtime_state
+    SET last_balance_hash = v_balance_hash_before, updated_at = NOW()
+    WHERE id = 1;
     RETURN jsonb_build_object(
       'processed', FALSE,
       'powered', COALESCE(v_was_powered, TRUE),
@@ -73,6 +81,8 @@ BEGIN
       'chargeTotal', '0',
       'balanceChanged', v_balance_changed,
       'balanceHash', v_balance_hash_before,
+      'systemBalance', v_total_balance::TEXT,
+      'affectedBalances', v_affected_balances,
       'accountCount', v_account_count
     );
   END IF;
@@ -132,6 +142,8 @@ BEGIN
       'chargeTotal', '0.00',
       'balanceChanged', v_balance_changed,
       'balanceHash', v_balance_hash_after,
+      'systemBalance', v_total_balance::TEXT,
+      'affectedBalances', v_affected_balances,
       'accountCount', v_account_count
     );
   END IF;
@@ -162,6 +174,8 @@ BEGIN
       'chargeTotal', v_charge_total::TEXT,
       'balanceChanged', v_balance_changed,
       'balanceHash', v_balance_hash_after,
+      'systemBalance', v_total_balance::TEXT,
+      'affectedBalances', v_affected_balances,
       'accountCount', v_account_count
     );
   END IF;
@@ -216,15 +230,26 @@ BEGIN
         ELSE 0::NUMERIC
       END AS debit
     FROM ranked_shares
+  ),
+  updated_accounts AS (
+    UPDATE users AS u
+    SET balance = u.balance - f.debit
+    FROM final_debits AS f
+    WHERE u.id = f.id
+      AND f.debit > 0
+    RETURNING u.id, u.balance::TEXT AS balance
   )
-  UPDATE users AS u
-  SET balance = u.balance - f.debit
-  FROM final_debits AS f
-  WHERE u.id = f.id
-    AND f.debit > 0;
+  SELECT COALESCE(
+    jsonb_agg(jsonb_build_object('id', id, 'balance', balance) ORDER BY id),
+    '[]'::JSONB
+  )
+  INTO v_affected_balances
+  FROM updated_accounts;
 
-  SELECT md5(COALESCE(string_agg(id::TEXT || ':' || balance::TEXT, '|' ORDER BY id), ''))
-    INTO v_balance_hash_after
+  SELECT
+    COALESCE(SUM(balance), 0),
+    md5(COALESCE(string_agg(id::TEXT || ':' || balance::TEXT, '|' ORDER BY id), ''))
+  INTO v_total_balance, v_balance_hash_after
   FROM users;
 
   UPDATE atlas_runtime_state
@@ -241,8 +266,10 @@ BEGIN
     'totalKW', v_total_kw::TEXT,
     'chargePerSecond', v_charge_per_second::TEXT,
     'chargeTotal', v_charge_total::TEXT,
-    'balanceChanged', TRUE,
+    'balanceChanged', v_balance_changed,
     'balanceHash', v_balance_hash_after,
+    'systemBalance', v_total_balance::TEXT,
+    'affectedBalances', v_affected_balances,
     'accountCount', v_account_count
   );
 END;
