@@ -9,6 +9,12 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 
+<script>
+(function(){
+  var base = location.pathname.indexOf("/ai_cluster_project/") === 0 ? "/ai_cluster_project/" : "/";
+  document.write('<script src="' + base + 'atlas-config.js"><\/script>');
+})();
+</script>
 <style>
   :root{
     --bg:#14150f;
@@ -515,7 +521,7 @@ async function doLogin(ev){
     let data=null; try{ data=text?JSON.parse(text):null; }catch(e){}
 
     if(r.ok && data && data.ok){
-      window.location.href="/";
+      window.location.href=window.atlasSitePath("/");
       return false;
     }
 

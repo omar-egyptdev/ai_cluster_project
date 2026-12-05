@@ -1,0 +1,125 @@
+name: Validate Atlas cloud migration
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "server.js"
+      - "api/**"
+      - "cloudflare/**"
+      - "database/migrations/**"
+      - "atlas-config.js"
+      - "index.html"
+      - "bank.html"
+      - "login.html"
+      - "tests/**"
+      - "package.json"
+      - "package-lock.json"
+      - "vercel.json"
+      - ".github/workflows/validate-cloud-migration.yml"
+  push:
+    branches:
+      - cloud-migration/atlas-cloud-stack
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Check JavaScript syntax
+        run: |
+          node --check server.js
+          node --check "api/[...path].js"
+          node --check atlas-config.js
+          node --check cloudflare/worker.js
+
+      - name: Validate JSON configuration
+        run: |
+          node -e "JSON.parse(require('fs').readFileSync('package.json', 'utf8'))"
+          node -e "JSON.parse(require('fs').readFileSync('vercel.json', 'utf8'))"
+          node -e "JSON.parse(require('fs').readFileSync('cloudflare/wrangler.jsonc', 'utf8'))"
+
+      - name: Run Atlas migration checks
+        run: npm test
+
+      - name: Smoke test Vercel preview status endpoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="https://atlas-cluster-control-git-cloud-migratio-6ee036-omar782projects.vercel.app"
+
+          root_code="$(curl --connect-timeout 10 --max-time 20 -sS -o /tmp/atlas-vercel-root.txt -w '%{http_code}' "$BASE/" || true)"
+          root_body="$(cat /tmp/atlas-vercel-root.txt 2>/dev/null || true)"
+          echo "Vercel root returned HTTP $root_code"
+          test "$root_code" = "200"
+          echo "$root_body" | grep -F '"status":"online"'
+          echo "$root_body" | grep -F 'This is the backend server of Atlas Cluster Control.'
+
+          api_body=""
+          api_code="000"
+          for attempt in $(seq 1 12); do
+            api_code="$(curl --connect-timeout 10 --max-time 20 -sS -o /tmp/atlas-vercel-api.txt -w '%{http_code}' "$BASE/api/status" || true)"
+            api_body="$(cat /tmp/atlas-vercel-api.txt 2>/dev/null || true)"
+            if [ "$api_code" = "200" ]; then break; fi
+            echo "Vercel API status returned HTTP $api_code (attempt $attempt/12)."
+            sleep 5
+          done
+          echo "Vercel API status returned HTTP $api_code"
+          echo "$api_body"
+          test "$api_code" = "200"
+          echo "$api_body" | grep -F '"status":"online"'
+          echo "$api_body" | grep -F 'This is the backend server of Atlas Cluster Control.'
+
+      - name: Smoke test deployed Cloudflare Worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          code="$(curl --connect-timeout 10 --max-time 20 -sS -o /tmp/atlas-worker-health.txt -w '%{http_code}' "https://atlas-cloud-worker.omar-refat7815.workers.dev/health" || true)"
+          body="$(cat /tmp/atlas-worker-health.txt 2>/dev/null || true)"
+          echo "Cloudflare Worker /health returned HTTP $code"
+          echo "$body"
+          test "$code" = "200"
+          echo "$body" | grep -F '"service":"atlas-cloud-worker"'
+
+      - name: Verify production Neon connection and migration
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="https://atlas-cluster-control.vercel.app"
+          code="000"
+          body=""
+          for attempt in $(seq 1 36); do
+            code="$(curl --connect-timeout 10 --max-time 20 -sS -o /tmp/atlas-production-health.txt -w '%{http_code}' "$BASE/api/health" || true)"
+            body="$(cat /tmp/atlas-production-health.txt 2>/dev/null || true)"
+            if [ "$code" = "200" ] && echo "$body" | grep -F '"db":"connected' >/dev/null; then
+              break
+            fi
+            echo "Production DB health returned HTTP $code (attempt $attempt/36)."
+            sleep 5
+          done
+          echo "Production DB health returned HTTP $code"
+          echo "$body"
+          test "$code" = "200"
+          echo "$body" | grep -F '"db":"connected'
+
+          auth_code="$(curl --connect-timeout 10 --max-time 20 -sS -o /tmp/atlas-production-auth.txt -w '%{http_code}' "$BASE/api/auth/me" || true)"
+          auth_body="$(cat /tmp/atlas-production-auth.txt 2>/dev/null || true)"
+          echo "Unauthenticated auth endpoint returned HTTP $auth_code (401 is expected)."
+          test "$auth_code" = "401"
+          echo "$auth_body" | grep -F 'not authenticated'

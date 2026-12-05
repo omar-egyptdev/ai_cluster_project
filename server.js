@@ -14,9 +14,8 @@ const HOST = "0.0.0.0";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-if (!process.env.DATABASE_URL) {
-  console.error("FATAL: DATABASE_URL is not set. Add it to your .env file.");
-  process.exit(1);
+if (!process.env.DATABASE_URL && !process.env.VERCEL) {
+  console.error("DATABASE_URL is not set. Add it to your .env file before starting Atlas.");
 }
 
 const pool = new Pool({
@@ -35,15 +34,30 @@ const BOOT_TIME = Date.now();
 const POWER_RATE_PER_KWH = 12000;
 let activeBillingUserId = null;
 let fleetPowered = true;
-let billingInFlight = false;
+let billingPromise = null;
 
 /* ---------- SSE clients ---------- */
 const sseClients = new Set();
 
-function sseBroadcast(event, data) {
-  const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+async function sseBroadcast(event, data) {
+  const payload = "event: " + event + "\ndata: " + JSON.stringify(data) + "\n\n";
   for (const res of sseClients) {
     try { res.write(payload); } catch (e) { sseClients.delete(res); }
+  }
+
+  const realtimeUrl = process.env.ATLAS_REALTIME_URL;
+  const publishSecret = process.env.ATLAS_INTERNAL_PUBLISH_SECRET;
+  if (realtimeUrl && publishSecret) {
+    try {
+      const response = await fetch(realtimeUrl.replace(/\/$/, "") + "/internal/publish", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": "Bearer " + publishSecret },
+        body: JSON.stringify({ event, data })
+      });
+      if (!response.ok) console.error("Realtime publish failed:", response.status);
+    } catch (error) {
+      console.error("Realtime publish failed:", error.message);
+    }
   }
 }
 
@@ -67,7 +81,7 @@ async function pollBankBalanceChanges() {
     }
     if (snapshot !== bankBalanceSnapshot) {
       bankBalanceSnapshot = snapshot;
-      sseBroadcast("bank", { type: "balances_updated", source: "database" });
+      await sseBroadcast("bank", { type: "balances_updated", source: "database" });
     }
   } catch (e) {
     console.error("Bank balance monitor failed:", e.message);
@@ -117,132 +131,63 @@ function parsePowerKWScaled(value) {
   return amount * multiplier;
 }
 
-async function runBillingTick() {
-  if (billingInFlight) return;
-  billingInFlight = true;
-  try {
-    const { rows: clusters } = await pool.query("SELECT power, load FROM clusters");
-    // Fixed-point BigInt avoids scientific-notation parsing and Number precision loss.
-    const totalKWScaled = clusters.reduce((sum, cluster) => {
-      const envelope = parsePowerKWScaled(cluster.power);
-      const load = Number(cluster.load || 0);
-      const loadFactorScaled = 550_000n + BigInt(Math.round(4_500 * load));
-      return sum + (envelope * loadFactorScaled / POWER_SCALE);
-    }, 0n);
-    const chargeScaled = totalKWScaled * BigInt(POWER_RATE_PER_KWH) / 3600n;
-    const totalKW = formatScaledBigInt(totalKWScaled);
-    const charge = formatScaledBigInt(chargeScaled);
-
-    if (chargeScaled <= 0n) {
-      fleetPowered = true;
-      return;
-    }
-
-    const client = await pool.connect();
+async function runBillingTick({ strict = false } = {}) {
+  if (billingPromise) {
     try {
-      await client.query("BEGIN");
-
-      // Lock all accounts before calculating the proportional split so a
-      // concurrent deposit or transfer cannot change the balance pool midway.
-      await client.query("SELECT id FROM users ORDER BY id ASC FOR UPDATE");
-
-      const { rows: totals } = await client.query(
-        `SELECT
-           COALESCE(SUM(balance), 0) >= ROUND($1::numeric, 2) AS sufficient,
-           COALESCE(SUM(balance), 0)::text AS total_balance
-         FROM users
-         WHERE balance > 0`,
-        [charge]
-      );
-
-      if (!totals[0].sufficient) {
-        await client.query("ROLLBACK");
-        if (fleetPowered) {
-          fleetPowered = false;
-          sseBroadcast("billing", { powered: false, totalKW, chargePerSecond: charge });
-        }
-        return;
-      }
-
-      // Split the bill in proportion to each account's balance. Any fractional
-      // cent left from a prior tick is carried forward per account, preventing
-      // repeated rounding from favoring accounts with lower IDs.
-      // PostgreSQL NUMERIC keeps the calculations precise for very large balances.
-      await client.query(
-        `WITH positive_accounts AS (
-           SELECT id, balance, billing_remainder
-           FROM users
-           WHERE balance > 0
-         ),
-         total AS (
-           SELECT SUM(balance) AS amount
-           FROM positive_accounts
-         ),
-         adjusted_shares AS (
-           SELECT
-             p.id,
-             p.balance,
-             (ROUND($1::numeric, 2) * p.balance / NULLIF(t.amount, 0))
-               + p.billing_remainder AS adjusted_share
-           FROM positive_accounts p
-           CROSS JOIN total t
-         ),
-         base_shares AS (
-           SELECT
-             id,
-             balance,
-             adjusted_share,
-             TRUNC(adjusted_share, 2) AS base_debit,
-             adjusted_share - TRUNC(adjusted_share, 2) AS fractional_cent
-           FROM adjusted_shares
-         ),
-         ranked_shares AS (
-           SELECT
-             id,
-             balance,
-             adjusted_share,
-             base_debit,
-             fractional_cent,
-             ROW_NUMBER() OVER (
-               ORDER BY fractional_cent DESC, balance DESC, id ASC
-             ) AS position,
-             SUM(base_debit) OVER () AS allocated
-           FROM base_shares
-         ),
-         final_shares AS (
-           SELECT
-             id,
-             base_debit + CASE
-               WHEN position <= ((ROUND($1::numeric, 2) - allocated) * 100)
-                 THEN 0.01::numeric
-               ELSE 0::numeric
-             END AS debit,
-             adjusted_share
-           FROM ranked_shares
-         )
-         UPDATE users AS u
-         SET
-           balance = u.balance - f.debit,
-           billing_remainder = f.adjusted_share - f.debit
-         FROM final_shares AS f
-         WHERE u.id = f.id
-           AND (f.debit <> 0 OR u.billing_remainder <> f.adjusted_share - f.debit)`,
-        [charge]
-      );
-      await client.query("COMMIT");
-      if (!fleetPowered) fleetPowered = true;
-      sseBroadcast("bank", { type: "balances_updated", source: "billing" });
-      sseBroadcast("billing", { powered: true, totalKW, chargePerSecond: charge });
-    } catch (e) {
-      await client.query("ROLLBACK");
-      throw e;
-    } finally {
-      client.release();
+      return await billingPromise;
+    } catch (error) {
+      if (strict) throw error;
+      return null;
     }
-  } catch (e) {
-    console.error("Billing tick failed:", e.message);
+  }
+
+  const operation = (async () => {
+    const { rows } = await pool.query("SELECT atlas_process_billing_tick() AS result");
+    let result = rows[0]?.result;
+    if (typeof result === "string") result = JSON.parse(result);
+    if (!result || typeof result.powered !== "boolean") {
+      throw new Error("Billing routine returned an invalid result");
+    }
+
+    fleetPowered = result.powered;
+    if (result.balanceChanged) {
+      await sseBroadcast("bank", {
+        type: "balances_updated",
+        source: "database",
+        balanceHash: result.balanceHash
+      });
+    }
+    if (Array.isArray(result.affectedBalances) && result.affectedBalances.length) {
+      await sseBroadcast("bank", {
+        type: "balances",
+        balances: result.affectedBalances,
+        source: "billing"
+      });
+    }
+    if (result.processed) {
+      await sseBroadcast("billing", {
+        powered: fleetPowered,
+        totalKW: result.totalKW,
+        chargePerSecond: result.chargePerSecond,
+        chargeTotal: result.chargeTotal,
+        systemBalance: result.systemBalance,
+        elapsedSeconds: result.elapsedSeconds,
+        requestedElapsedSeconds: result.requestedElapsedSeconds,
+        settledAt: result.settledAt
+      });
+    }
+    return result;
+  })();
+
+  billingPromise = operation;
+  try {
+    return await operation;
+  } catch (error) {
+    console.error("Billing tick failed:", error?.message || String(error));
+    if (strict) throw error;
+    return null;
   } finally {
-    billingInFlight = false;
+    if (billingPromise === operation) billingPromise = null;
   }
 }
 
@@ -325,15 +270,6 @@ async function ensureSchema() {
     );
   `);
 
-  const { rows: cols } = await pool.query(`
-    SELECT column_name FROM information_schema.columns
-    WHERE table_name = 'vms'
-  `);
-  if (cols.length && cols.some(c => c.column_name === "vcpu")) {
-    console.log("Migrating vms table: dropping old vcpu schema (Option A)…");
-    await pool.query("DROP TABLE IF EXISTS vms CASCADE");
-  }
-
   await pool.query(`
     CREATE TABLE IF NOT EXISTS vms (
       id TEXT PRIMARY KEY,
@@ -354,6 +290,22 @@ async function ensureSchema() {
     );
   `);
 
+  // Add new VM fields without deleting legacy VM rows or tables.
+  await pool.query(`
+    ALTER TABLE vms
+      ADD COLUMN IF NOT EXISTS cpu_model TEXT NOT NULL DEFAULT 'Custom CPU',
+      ADD COLUMN IF NOT EXISTS cpu_count INTEGER NOT NULL DEFAULT 1,
+      ADD COLUMN IF NOT EXISTS ram_unit TEXT NOT NULL DEFAULT 'GB',
+      ADD COLUMN IF NOT EXISTS storage JSONB NOT NULL DEFAULT '{}'::jsonb,
+      ADD COLUMN IF NOT EXISTS description TEXT,
+      ADD COLUMN IF NOT EXISTS running BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS uptime INTEGER DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS load INTEGER DEFAULT 15,
+      ADD COLUMN IF NOT EXISTS ram_use INTEGER DEFAULT 25,
+      ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW(),
+      ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()
+  `);
+
   await pool.query(`
     CREATE TABLE IF NOT EXISTS nas_servers (
       id TEXT PRIMARY KEY,
@@ -369,6 +321,55 @@ async function ensureSchema() {
       updated_at TIMESTAMPTZ DEFAULT NOW()
     );
   `);
+  await applyMigrations();
+}
+
+async function applyMigrations() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS atlas_schema_migrations (
+      name TEXT PRIMARY KEY,
+      applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+
+  const directory = path.join(__dirname, "database", "migrations");
+  if (!fs.existsSync(directory)) return;
+
+  const migrations = fs.readdirSync(directory)
+    .filter((name) => name.endsWith(".sql"))
+    .sort();
+
+  for (const name of migrations) {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('atlas_schema_migrations'))");
+      const existing = await client.query(
+        "SELECT 1 FROM atlas_schema_migrations WHERE name = $1",
+        [name]
+      );
+      if (!existing.rowCount) {
+        const sql = fs.readFileSync(path.join(directory, name), "utf8");
+        await client.query(sql);
+        await client.query("INSERT INTO atlas_schema_migrations (name) VALUES ($1)", [name]);
+      }
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+}
+
+async function getFleetPowered() {
+  const { rows } = await pool.query(
+    "SELECT fleet_powered FROM atlas_runtime_state WHERE id = 1"
+  );
+  if (!rows.length) return fleetPowered;
+  fleetPowered = rows[0].fleet_powered !== false;
+  return fleetPowered;
 }
 
 async function seedIfEmpty() {
@@ -659,8 +660,10 @@ async function createSession(userId) {
 }
 
 async function getSessionUser(req) {
+  const authorization = String(req.headers?.authorization || "");
+  const bearerToken = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
   const cookies = parseCookies(req);
-  const token = cookies[SESSION_COOKIE];
+  const token = bearerToken || cookies[SESSION_COOKIE];
   if (!token) return null;
   const { rows } = await pool.query(
     `SELECT u.id, u.username, u.balance, s.expires_at
@@ -679,8 +682,10 @@ async function getSessionUser(req) {
 }
 
 async function deleteSession(req) {
+  const authorization = String(req.headers?.authorization || "");
+  const bearerToken = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
   const cookies = parseCookies(req);
-  const token = cookies[SESSION_COOKIE];
+  const token = bearerToken || cookies[SESSION_COOKIE];
   if (token) {
     await pool.query(`DELETE FROM sessions WHERE token = $1`, [token]);
   }
@@ -716,6 +721,7 @@ async function handleAuth(req, res, url) {
     });
     return sendJson(res, 200, {
       ok: true,
+      sessionToken: token,
       user: {
         id: rows[0].id,
         username: rows[0].username,
@@ -752,6 +758,9 @@ async function handleBank(req, res, url) {
   if (!me) return sendJson(res, 401, { error: "not authenticated" });
 
   if (!action && method === "GET") {
+    // Settle any elapsed interval on page load, then return its current rate.
+    const billing = await runBillingTick({ strict: true });
+    const responseMe = await getSessionUser(req) || me;
     const accounts = await pool.query(
       `SELECT id, username, balance FROM users ORDER BY username ASC`
     );
@@ -765,9 +774,15 @@ async function handleBank(req, res, url) {
        LIMIT 50`
     );
     return sendJson(res, 200, {
-      me: me,
+      me: responseMe,
       accounts: accounts.rows.map(mapUser),
-      transactions: tx.rows.map(mapTransaction)
+      transactions: tx.rows.map(mapTransaction),
+      billing: billing ? {
+        powered: billing.powered !== false,
+        chargePerSecond: String(billing.chargePerSecond ?? "0"),
+        systemBalance: String(billing.systemBalance ?? "0"),
+        settledAt: billing.settledAt ?? billing.lastBilledAt ?? null
+      } : null
     });
   }
 
@@ -778,6 +793,8 @@ async function handleBank(req, res, url) {
       return sendJson(res, 400, { error: "Invalid amount" });
     }
 
+    // Settle all accrued operating costs before newly deposited funds enter the pool.
+    await runBillingTick({ strict: true });
     const updated = await pool.query(
       `UPDATE users SET balance = balance + $1 WHERE id = $2
        RETURNING id, username, balance`,
@@ -789,7 +806,7 @@ async function handleBank(req, res, url) {
       [me.id, amount, `Deposit of $${amount.toLocaleString("en-US")}`]
     );
     const user = mapUser(updated.rows[0]);
-    sseBroadcast("bank", { type: "updated", user });
+    await sseBroadcast("bank", { type: "updated", user });
     return sendJson(res, 200, { ok: true, user });
   }
 
@@ -810,6 +827,8 @@ async function handleBank(req, res, url) {
     );
     if (!recipient.rows.length) return sendJson(res, 404, { error: "Recipient not found" });
 
+    // Settle first, so the sender's funds check includes the latest electricity cost.
+    await runBillingTick({ strict: true });
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
@@ -844,7 +863,7 @@ async function handleBank(req, res, url) {
       );
       await client.query("COMMIT");
 
-      sseBroadcast("bank", {
+      await sseBroadcast("bank", {
         type: "transfer",
         from: mapUser(updatedSender.rows[0]),
         to: mapUser(recv.rows[0])
@@ -874,8 +893,25 @@ async function handleApi(req, res, url) {
   const id = parts[2] ? decodeURIComponent(parts[2]) : null;
   const method = req.method;
 
-  if (!fleetPowered && ["clusters", "vms", "nas"].includes(resource) && method !== "GET") {
+  const currentFleetPowered = await getFleetPowered();
+  if (!currentFleetPowered && ["clusters", "vms", "nas"].includes(resource) && method !== "GET") {
     return sendJson(res, 503, { error: "Fleet power is suspended until the balance is restored" });
+  }
+
+  if (resource === "realtime" && parts[2] === "ticket" && method === "GET") {
+    const user = await getSessionUser(req);
+    if (!user) return sendJson(res, 401, { error: "not authenticated" });
+    const secret = process.env.ATLAS_REALTIME_SECRET;
+    if (!secret) return sendJson(res, 503, { error: "realtime is not configured" });
+
+    const payload = {
+      uid: String(user.id),
+      exp: Math.floor(Date.now() / 1000) + 60,
+      nonce: crypto.randomBytes(12).toString("hex")
+    };
+    const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
+    const signature = crypto.createHmac("sha256", secret).update(encoded).digest("base64url");
+    return sendJson(res, 200, { ticket: encoded + "." + signature });
   }
 
   if (resource === "health" && method === "GET") {
@@ -900,11 +936,15 @@ async function handleApi(req, res, url) {
       nas: n.rows.map(mapNas),
       bootTime: BOOT_TIME,
       me: me,
-      fleetPowered
+      fleetPowered: await getFleetPowered()
     });
   }
 
   if (resource === "clusters") {
+    if (["POST", "PUT", "DELETE"].includes(method)) {
+      // Charge the preceding period using the old cluster power/load configuration.
+      await runBillingTick({ strict: true });
+    }
     if (method === "GET" && !id) {
       const { rows } = await pool.query("SELECT * FROM clusters ORDER BY strength DESC, name ASC");
       return sendJson(res, 200, rows.map(mapCluster));
@@ -920,7 +960,7 @@ async function handleApi(req, res, url) {
       );
       const { rows } = await pool.query("SELECT * FROM clusters WHERE id=$1", [b.id]);
       const created = mapCluster(rows[0]);
-      sseBroadcast("clusters", { type: "created", item: created });
+      await sseBroadcast("clusters", { type: "created", item: created });
       return sendJson(res, 201, created);
     }
     if (method === "PUT" && id) {
@@ -938,13 +978,13 @@ async function handleApi(req, res, url) {
       );
       const { rows } = await pool.query("SELECT * FROM clusters WHERE id=$1", [id]);
       const updated = mapCluster(rows[0]);
-      sseBroadcast("clusters", { type: "updated", item: updated });
+      await sseBroadcast("clusters", { type: "updated", item: updated });
       return sendJson(res, 200, updated);
     }
     if (method === "DELETE" && id) {
       const result = await pool.query("DELETE FROM clusters WHERE id=$1", [id]);
       if (result.rowCount === 0) return sendJson(res, 404, { error: "not found" });
-      sseBroadcast("clusters", { type: "deleted", id });
+      await sseBroadcast("clusters", { type: "deleted", id });
       return sendJson(res, 200, { ok: true, id });
     }
     return sendJson(res, 405, { error: "method not allowed" });
@@ -968,7 +1008,7 @@ async function handleApi(req, res, url) {
       );
       const { rows } = await pool.query("SELECT * FROM vms WHERE id=$1", [b.id]);
       const created = mapVm(rows[0]);
-      sseBroadcast("vms", { type: "created", item: created });
+      await sseBroadcast("vms", { type: "created", item: created });
       return sendJson(res, 201, created);
     }
     if (method === "PUT" && id) {
@@ -987,13 +1027,13 @@ async function handleApi(req, res, url) {
       );
       const { rows } = await pool.query("SELECT * FROM vms WHERE id=$1", [id]);
       const updated = mapVm(rows[0]);
-      sseBroadcast("vms", { type: "updated", item: updated });
+      await sseBroadcast("vms", { type: "updated", item: updated });
       return sendJson(res, 200, updated);
     }
     if (method === "DELETE" && id) {
       const result = await pool.query("DELETE FROM vms WHERE id=$1", [id]);
       if (result.rowCount === 0) return sendJson(res, 404, { error: "not found" });
-      sseBroadcast("vms", { type: "deleted", id });
+      await sseBroadcast("vms", { type: "deleted", id });
       return sendJson(res, 200, { ok: true, id });
     }
     return sendJson(res, 405, { error: "method not allowed" });
@@ -1015,7 +1055,7 @@ async function handleApi(req, res, url) {
       );
       const { rows } = await pool.query("SELECT * FROM nas_servers WHERE id=$1", [b.id]);
       const created = mapNas(rows[0]);
-      sseBroadcast("nas", { type: "created", item: created });
+      await sseBroadcast("nas", { type: "created", item: created });
       return sendJson(res, 201, created);
     }
     if (method === "PUT" && id) {
@@ -1032,13 +1072,13 @@ async function handleApi(req, res, url) {
       );
       const { rows } = await pool.query("SELECT * FROM nas_servers WHERE id=$1", [id]);
       const updated = mapNas(rows[0]);
-      sseBroadcast("nas", { type: "updated", item: updated });
+      await sseBroadcast("nas", { type: "updated", item: updated });
       return sendJson(res, 200, updated);
     }
     if (method === "DELETE" && id) {
       const result = await pool.query("DELETE FROM nas_servers WHERE id=$1", [id]);
       if (result.rowCount === 0) return sendJson(res, 404, { error: "not found" });
-      sseBroadcast("nas", { type: "deleted", id });
+      await sseBroadcast("nas", { type: "deleted", id });
       return sendJson(res, 200, { ok: true, id });
     }
     return sendJson(res, 405, { error: "method not allowed" });
@@ -1069,8 +1109,36 @@ async function handleApi(req, res, url) {
 }
 
 /* ---------- server ---------- */
-const server = http.createServer(async (req, res) => {
+async function requestHandler(req, res) {
   const url = new URL(req.url, `http://${req.headers.host}`);
+
+  /* ---------- authenticated Cloudflare billing scheduler ---------- */
+  if (url.pathname === "/api/internal/billing/tick") {
+    if (req.method !== "POST") return sendJson(res, 405, { error: "method not allowed" });
+    const secret = process.env.ATLAS_BILLING_CRON_SECRET;
+    const supplied = String(req.headers.authorization || "");
+    const expected = secret ? "Bearer " + secret : "";
+    const suppliedBuffer = Buffer.from(supplied);
+    const expectedBuffer = Buffer.from(expected);
+    const authorized = !!secret &&
+      suppliedBuffer.length === expectedBuffer.length &&
+      crypto.timingSafeEqual(suppliedBuffer, expectedBuffer);
+    if (!authorized) return sendJson(res, 401, { error: "unauthorized" });
+
+    try {
+      const result = await runBillingTick({ strict: true });
+      return sendJson(res, 200, {
+        ok: true,
+        processed: !!result?.processed,
+        powered: result?.powered ?? fleetPowered,
+        elapsedSeconds: result?.elapsedSeconds ?? 0,
+        settledAt: result?.settledAt ?? null
+      });
+    } catch (error) {
+      console.error("Scheduled billing settlement failed:", error?.message || String(error));
+      return sendJson(res, 503, { error: "billing settlement failed; elapsed time will be retried" });
+    }
+  }
 
   /* ---------- auth routes ---------- */
   if (url.pathname.startsWith("/api/auth/")) {
@@ -1102,6 +1170,11 @@ const server = http.createServer(async (req, res) => {
     } catch (e) {
       return sendJson(res, 500, { ok: false, db: "error", error: e.message });
     }
+  }
+
+  /* ---------- cloud frontend configuration ---------- */
+  if (url.pathname === "/atlas-config.js") {
+    return sendFileCached(req, res, path.join(__dirname, "atlas-config.js"), "application/javascript; charset=utf-8");
   }
 
   /* ---------- login ---------- */
@@ -1138,7 +1211,7 @@ const server = http.createServer(async (req, res) => {
     return res.end();
   }
   return sendFileCached(req, res, path.join(__dirname, "index.html"), "text/html; charset=utf-8");
-});
+}
 
 async function purgeExpiredSessions() {
   try {
@@ -1148,32 +1221,104 @@ async function purgeExpiredSessions() {
   }
 }
 
-server.listen(PORT, HOST, async () => {
-  console.log("");
-  console.log("========================================");
-  console.log("   Atlas Cluster Control");
-  console.log("========================================");
-  console.log(`   Server: http://localhost:${PORT}`);
-  console.log(`   Network: http://0.0.0.0:${PORT}`);
-  console.log("========================================");
+let initializationPromise = null;
+let localIntervalsStarted = false;
+
+async function ensureInitialized() {
+  if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not configured");
+  if (!initializationPromise) {
+    initializationPromise = (async () => {
+      if (process.env.VERCEL) {
+        await applyMigrations();
+      } else {
+        await ensureSchema();
+        await seedIfEmpty();
+        await purgeExpiredSessions();
+        await pollBankBalanceChanges();
+      }
+    })();
+  }
   try {
-    await ensureSchema();
-    await seedIfEmpty();
-    await purgeExpiredSessions();
-    await pollBankBalanceChanges();
-    const { rows: accountRows } = await pool.query(
-      "SELECT username FROM users ORDER BY username ASC"
-    );
-    await runBillingTick();
+    await initializationPromise;
+  } catch (error) {
+    initializationPromise = null;
+    throw error;
+  }
+}
+
+export async function handleRequest(req, res) {
+  const origin = req.headers?.origin;
+  const allowedOrigin = process.env.ATLAS_FRONTEND_ORIGIN;
+  if (origin && allowedOrigin && origin === allowedOrigin) {
+    res.setHeader("Access-Control-Allow-Origin", allowedOrigin);
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    res.setHeader("Access-Control-Max-Age", "86400");
+    res.setHeader("Vary", "Origin");
+  }
+
+  if (req.method === "OPTIONS") {
+    res.writeHead(!origin || origin === allowedOrigin ? 204 : 403);
+    return res.end();
+  }
+
+  const requestPath = new URL(req.url || "/", "https://atlas.internal").pathname;
+  if (process.env.VERCEL && req.method === "GET" &&
+      (requestPath === "/" || requestPath === "/api/status")) {
+    return sendJson(res, 200, {
+      text: "This is the backend server of Atlas Cluster Control.",
+      service: "Atlas Cluster Control API",
+      status: "online",
+      frontend: "GitHub Pages"
+    });
+  }
+
+  try {
+    await ensureInitialized();
+    if (process.env.VERCEL && !String(req.url || "").startsWith("/api/")) {
+      return sendJson(res, 200, {
+        service: "Atlas Cluster Control API",
+        status: "online",
+        frontend: "GitHub Pages"
+      });
+    }
+    return await requestHandler(req, res);
+  } catch (error) {
+    console.error("Atlas request failed:", error.message);
+    if (!res.headersSent) return sendJson(res, 503, { error: "Atlas backend is unavailable" });
+    if (!res.writableEnded) res.end();
+  }
+}
+
+async function startLocalServer() {
+  await ensureInitialized();
+  await runBillingTick();
+
+  if (!localIntervalsStarted) {
+    localIntervalsStarted = true;
     setInterval(runBillingTick, 1000);
     setInterval(pollBankBalanceChanges, 1500);
     setInterval(purgeExpiredSessions, 60 * 60 * 1000);
-    console.log("   Database: connected & ready");
-    console.log(`   Accounts: ${accountRows.map((row) => row.username).join(", ")}`);
-    console.log(`   Boot: ${new Date(BOOT_TIME).toISOString()}`);
-    console.log("   Caching: ETag + prefetch hints enabled");
-  } catch (e) {
-    console.error("   Database init failed:", e.message);
   }
-  console.log("");
-});
+
+  const server = http.createServer(handleRequest);
+  server.listen(PORT, HOST, () => {
+    console.log("");
+    console.log("========================================");
+    console.log("   Atlas Cluster Control");
+    console.log("========================================");
+    console.log("   Server: http://localhost:" + PORT);
+    console.log("   Network: http://0.0.0.0:" + PORT);
+    console.log("========================================");
+    console.log("   Database: connected & ready");
+    console.log("   Cloud mode: local Node.js server");
+    console.log("");
+  });
+}
+
+if (!process.env.VERCEL && process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  startLocalServer().catch((error) => {
+    console.error("Atlas startup failed:", error.message);
+    process.exitCode = 1;
+  });
+}
