@@ -3,5 +3,14 @@
     "api/[...path].js": {
       "includeFiles": "database/migrations/**/*.sql"
     }
-  }
+  },
+  "routes": [
+    {
+      "src": "^/$",
+      "methods": [
+        "GET"
+      ],
+      "dest": "/api/status"
+    }
+  ]
 }
