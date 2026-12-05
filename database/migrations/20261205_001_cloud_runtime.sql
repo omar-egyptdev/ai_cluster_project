@@ -69,27 +69,6 @@ BEGIN
 
   v_balance_changed := v_previous_hash IS DISTINCT FROM v_balance_hash_before;
 
-  -- Do not process the same wall-clock second more than once. If an alarm is
-  -- delayed, charge elapsed powered seconds (bounded to avoid unbounded catch-up).
-  IF date_trunc('second', COALESCE(v_last_billed_at, v_now - INTERVAL '1 second')) >= v_now THEN
-    UPDATE atlas_runtime_state
-    SET last_balance_hash = v_balance_hash_before, updated_at = NOW()
-    WHERE id = 1;
-    RETURN jsonb_build_object(
-      'processed', FALSE,
-      'powered', COALESCE(v_was_powered, TRUE),
-      'elapsedSeconds', 0,
-      'totalKW', '0',
-      'chargePerSecond', '0',
-      'chargeTotal', '0',
-      'balanceChanged', v_balance_changed,
-      'balanceHash', v_balance_hash_before,
-      'systemBalance', v_total_balance::TEXT,
-      'affectedBalances', v_affected_balances,
-      'accountCount', v_account_count
-    );
-  END IF;
-
   IF COALESCE(v_was_powered, TRUE) THEN
     -- Catch up the entire powered interval; do not silently cap 15-minute batches.
     v_requested_elapsed_seconds := GREATEST(
@@ -124,6 +103,29 @@ BEGIN
 
   v_charge_per_second := v_total_kw * 12000::NUMERIC / 3600::NUMERIC;
   v_unit_charge := ROUND(v_charge_per_second, 2);
+
+  -- No-op calls still return the current rate, allowing browsers to estimate
+  -- per-second balance movement locally between database settlements.
+  IF date_trunc('second', COALESCE(v_last_billed_at, v_now - INTERVAL '1 second')) >= v_now THEN
+    UPDATE atlas_runtime_state
+    SET last_balance_hash = v_balance_hash_before, updated_at = NOW()
+    WHERE id = 1;
+    RETURN jsonb_build_object(
+      'processed', FALSE,
+      'powered', COALESCE(v_was_powered, TRUE),
+      'elapsedSeconds', 0,
+      'totalKW', v_total_kw::TEXT,
+      'chargePerSecond', v_unit_charge::TEXT,
+      'chargeTotal', '0',
+      'balanceChanged', v_balance_changed,
+      'balanceHash', v_balance_hash_before,
+      'systemBalance', v_total_balance::TEXT,
+      'lastBilledAt', v_last_billed_at,
+      'affectedBalances', v_affected_balances,
+      'accountCount', v_account_count
+    );
+  END IF;
+
   v_charge_total := v_unit_charge * v_elapsed_seconds;
 
   IF v_charge_total <= 0 THEN
@@ -143,7 +145,7 @@ BEGIN
       'powered', TRUE,
       'elapsedSeconds', v_elapsed_seconds,
       'totalKW', v_total_kw::TEXT,
-      'chargePerSecond', v_charge_per_second::TEXT,
+      'chargePerSecond', v_unit_charge::TEXT,
       'chargeTotal', '0.00',
       'balanceChanged', v_balance_changed,
       'balanceHash', v_balance_hash_after,
