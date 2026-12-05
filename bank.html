@@ -400,6 +400,22 @@
     margin:0 0 6px;
     word-break:break-word;
   }
+
+  .balance-counting{
+    color:var(--accent)!important;
+    text-shadow:0 0 9px var(--accent-ring),0 0 22px var(--accent-ring);
+    animation:balance-count-glow 720ms ease-in-out infinite alternate;
+    will-change:color,text-shadow,filter;
+  }
+  .balance-counting.balance-down{
+    color:var(--warn)!important;
+    text-shadow:0 0 9px rgba(209,162,74,.32),0 0 22px rgba(209,162,74,.24);
+  }
+  @keyframes balance-count-glow{
+    from{filter:brightness(1);text-shadow:0 0 5px var(--accent-ring)}
+    to{filter:brightness(1.28);text-shadow:0 0 18px var(--accent-ring),0 0 32px var(--accent-ring)}
+  }
+
   .balance-exact{
     font-size:var(--fs-xs);
     color:var(--text-faint);
@@ -1085,6 +1101,7 @@ let transactions = [];
 let serverBootTime = Date.now();
 let paletteItems = [];
 let paletteSel = 0;
+let bankLoadSequence = 0;
 
 const LS_THEME="atlas-theme";
 
@@ -1117,6 +1134,74 @@ function formatMoneyExact(n){
   return (neg ? "-$" : "$") + abs.toLocaleString("en-US", {minimumFractionDigits:2, maximumFractionDigits:2});
 }
 
+const balanceAnimationStates = new WeakMap();
+
+function animateBalanceValue(el, target, formatter) {
+  if (!el) return;
+  const next = Number(target);
+  if (!Number.isFinite(next)) return;
+
+  const previous = balanceAnimationStates.get(el);
+  const initialized = el.dataset.balanceInitialized === "1";
+  const displayed = previous ? previous.current : Number(el.dataset.balanceValue);
+
+  if (!initialized || !Number.isFinite(displayed)) {
+    if (previous && previous.frame) cancelAnimationFrame(previous.frame);
+    el.textContent = formatter(next);
+    el.dataset.balanceValue = String(next);
+    el.dataset.balanceInitialized = "1";
+    el.classList.remove("balance-counting", "balance-down");
+    balanceAnimationStates.set(el, { current: next, target: next, frame: 0 });
+    return;
+  }
+
+  if (previous && Math.abs(previous.target - next) < 0.001) return;
+
+  const from = displayed;
+  if (previous && previous.frame) cancelAnimationFrame(previous.frame);
+
+  if (Math.abs(next - from) < 0.001 ||
+      (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches)) {
+    el.textContent = formatter(next);
+    el.dataset.balanceValue = String(next);
+    el.classList.remove("balance-counting", "balance-down");
+    balanceAnimationStates.set(el, { current: next, target: next, frame: 0 });
+    return;
+  }
+
+  const delta = Math.abs(next - from);
+  const duration = Math.min(2600, Math.max(850, 650 + Math.log10(delta + 1) * 150));
+  const state = { current: from, target: next, frame: 0 };
+  const startedAt = performance.now();
+
+  balanceAnimationStates.set(el, state);
+  el.classList.add("balance-counting");
+  el.classList.toggle("balance-down", next < from);
+
+  function tick(now) {
+    if (balanceAnimationStates.get(el) !== state) return;
+
+    const progress = Math.min(1, (now - startedAt) / duration);
+    const eased = 1 - Math.pow(1 - progress, 3);
+    const value = progress >= 1 ? next : from + (next - from) * eased;
+
+    state.current = value;
+    el.textContent = formatter(value);
+
+    if (progress < 1) {
+      state.frame = requestAnimationFrame(tick);
+    } else {
+      el.textContent = formatter(next);
+      state.current = next;
+      state.frame = 0;
+      el.dataset.balanceValue = String(next);
+      el.classList.remove("balance-counting", "balance-down");
+    }
+  }
+
+  state.frame = requestAnimationFrame(tick);
+}
+
 function redirectToLogin(){ window.location.href = "/login.html"; }
 async function apiFetch(url, opts){
   const r = await fetch(url, opts);
@@ -1134,15 +1219,18 @@ async function apiSend(method,url,body){
 }
 
 async function loadBank(){
+  const requestId = ++bankLoadSequence;
   try{
     const r = await apiFetch("/api/bank");
     if(!r.ok) throw new Error("bank failed");
     const data = await r.json();
+    if(requestId !== bankLoadSequence) return;
     me = data.me;
     accounts = data.accounts || [];
     transactions = data.transactions || [];
     setStatus("Connected", false);
   }catch(e){
+    if(requestId !== bankLoadSequence) return;
     if(e.message === "not authenticated") return;
     setStatus("API offline", true);
     console.error(e);
@@ -1186,8 +1274,8 @@ function renderHero(){
   }
   document.getElementById("hero-username").textContent = me.username;
   document.getElementById("hero-sub").textContent = "Signed in · " + (me.id ? "Account #" + me.id : "");
-  document.getElementById("hero-balance").textContent = formatMoney(me.balance);
-  document.getElementById("hero-exact").textContent = "Exact: " + formatMoneyExact(me.balance);
+  animateBalanceValue(document.getElementById("hero-balance"), me.balance, formatMoney);
+  animateBalanceValue(document.getElementById("hero-exact"), me.balance, value => "Exact: " + formatMoneyExact(value));
   document.getElementById("qs-id").textContent = "#" + me.id;
 
   let received = 0, sent = 0;
@@ -1207,7 +1295,7 @@ function renderHero(){
 
 function renderBadge(){
   const el = document.getElementById("badge-balance");
-  if(el && me) el.textContent = formatMoney(me.balance);
+  if(el && me) animateBalanceValue(el, me.balance, formatMoney);
 }
 
 function renderRecipientOptions(){
