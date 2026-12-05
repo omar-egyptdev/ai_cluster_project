@@ -1098,6 +1098,11 @@ async function requestHandler(req, res) {
     }
   }
 
+  /* ---------- cloud frontend configuration ---------- */
+  if (url.pathname === "/atlas-config.js") {
+    return sendFileCached(req, res, path.join(__dirname, "atlas-config.js"), "application/javascript; charset=utf-8");
+  }
+
   /* ---------- login ---------- */
   if (url.pathname === "/login" || url.pathname === "/login.html") {
     const user = await getSessionUser(req).catch(() => null);
