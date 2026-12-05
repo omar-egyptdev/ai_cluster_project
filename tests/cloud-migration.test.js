@@ -54,3 +54,30 @@ test("static pages use the cloud configuration and no longer depend on EventSour
   assert.match(config, /atlas_session_token/);
   assert.match(config, /connectAtlasEvents/);
 });
+
+test("billing allocation stays in cents for very large NUMERIC balances", () => {
+  const sql = read("database/migrations/20261205_001_cloud_runtime.sql");
+  assert.match(sql, /\(p\.balance \* 100\) \* \(v_charge_total \* 100\)/);
+  assert.match(sql, /MOD\(exact_cents_numerator, NULLIF\(total_balance_cents, 0\)\)/);
+  assert.match(sql, /WHEN position <= \(v_charge_total \* 100 - allocated_cents\)/);
+});
+
+test("Cloudflare uses Neon's serverless HTTP driver, not a missing Hyperdrive binding", () => {
+  const worker = read("cloudflare/worker.js");
+  const pkg = JSON.parse(read("cloudflare/package.json"));
+  assert.match(worker, /import \{ neon \} from ["']@neondatabase\/serverless["']/);
+  assert.match(worker, /neon\(this\.env\.DATABASE_URL\)/);
+  assert.ok(pkg.dependencies["@neondatabase/serverless"]);
+  assert.doesNotMatch(worker, /ATLAS_DB/);
+});
+
+test("local development keeps its original SSE transport", () => {
+  const config = read("atlas-config.js");
+  assert.match(config, /if \(isLocal\) return new EventSource\(["']\/api\/stream["']\)/);
+});
+
+test("Vercel serves an API status response instead of requiring frontend files", () => {
+  const server = read("server.js");
+  assert.match(server, /process\.env\.VERCEL && !String\(req\.url \|\| ""\)\.startsWith\(["']\/api\/["']\)/);
+  assert.match(server, /frontend: "GitHub Pages"/);
+});
