@@ -2,9 +2,47 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import vm from "node:vm";
 
 const root = process.cwd();
 const read = (file) => fs.readFileSync(path.join(root, file), "utf8");
+
+
+function loadAtlasBrowserConfig(pathname, hostname = "omar-egyptdev.github.io") {
+  const origin = "https://" + hostname;
+  const window = {
+    location: { hostname, pathname, href: origin + pathname, origin },
+    fetch: async () => new Response("{}", { status: 200 })
+  };
+  vm.runInNewContext(read("atlas-config.js"), {
+    window,
+    URL,
+    Headers,
+    Request,
+    Response,
+    console,
+    setTimeout,
+    clearTimeout
+  });
+  return window;
+}
+
+test("GitHub Pages login redirects preserve the repository base path", () => {
+  const browser = loadAtlasBrowserConfig("/ai_cluster_project/");
+  assert.equal(browser.atlasSitePath("/login.html"), "/ai_cluster_project/login.html");
+  assert.equal(browser.atlasSitePath("login.html"), "/ai_cluster_project/login.html");
+  assert.equal(browser.atlasSitePath("/ai_cluster_project/login.html"), "/ai_cluster_project/login.html");
+  assert.equal(browser.atlasSitePath("/bank.html#deposit"), "/ai_cluster_project/bank.html#deposit");
+  assert.equal(browser.atlasSitePath("/"), "/ai_cluster_project/");
+  assert.equal(browser.atlasCurrentPath(), "/");
+
+  const nested = loadAtlasBrowserConfig("/ai_cluster_project/cluster/ATL-A01");
+  assert.equal(nested.atlasCurrentPath(), "/cluster/ATL-A01");
+  assert.equal(nested.atlasSitePath("/login.html"), "/ai_cluster_project/login.html");
+
+  const local = loadAtlasBrowserConfig("/clusters", "localhost");
+  assert.equal(local.atlasSitePath("/login.html"), "/login.html");
+});
 
 test("Vercel deploys the API function instead of launching the local server process", () => {
   const api = read("api/[...path].js");
