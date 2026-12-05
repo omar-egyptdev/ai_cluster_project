@@ -14,7 +14,7 @@ const HOST = "0.0.0.0";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-if (!process.env.DATABASE_URL) {
+if (!process.env.DATABASE_URL && !process.env.VERCEL) {
   console.error("FATAL: DATABASE_URL is not set. Add it to your .env file.");
   process.exit(1);
 }
@@ -660,7 +660,9 @@ async function createSession(userId) {
 
 async function getSessionUser(req) {
   const cookies = parseCookies(req);
-  const token = cookies[SESSION_COOKIE];
+  const authorization = String(req.headers.authorization || "");
+  const bearer = authorization.match(/^Bearer\s+(.+)$/i);
+  const token = bearer ? bearer[1] : cookies[SESSION_COOKIE];
   if (!token) return null;
   const { rows } = await pool.query(
     `SELECT u.id, u.username, u.balance, s.expires_at
@@ -680,7 +682,9 @@ async function getSessionUser(req) {
 
 async function deleteSession(req) {
   const cookies = parseCookies(req);
-  const token = cookies[SESSION_COOKIE];
+  const authorization = String(req.headers.authorization || "");
+  const bearer = authorization.match(/^Bearer\s+(.+)$/i);
+  const token = bearer ? bearer[1] : cookies[SESSION_COOKIE];
   if (token) {
     await pool.query(`DELETE FROM sessions WHERE token = $1`, [token]);
   }
@@ -721,7 +725,8 @@ async function handleAuth(req, res, url) {
         username: rows[0].username,
         balance: String(rows[0].balance ?? "0")
       },
-      expiresAt: expiresAt.toISOString()
+      expiresAt: expiresAt.toISOString(),
+      sessionToken: token
     });
   }
 
@@ -1069,8 +1074,18 @@ async function handleApi(req, res, url) {
 }
 
 /* ---------- server ---------- */
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host}`);
+export async function handleRequest(req, res) {
+  const origin = req.headers.origin;
+  if (origin === "https://omar-egyptdev.github.io") {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    res.setHeader("Access-Control-Max-Age", "86400");
+    res.setHeader("Vary", "Origin");
+  }
+  if (req.method === "OPTIONS") { res.writeHead(204); return res.end(); }
+  const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+  if (url.pathname === "/api/status") return sendJson(res, 200, { status: "online", service: "Atlas Cluster Control backend" });
 
   /* ---------- auth routes ---------- */
   if (url.pathname.startsWith("/api/auth/")) {
@@ -1138,7 +1153,7 @@ const server = http.createServer(async (req, res) => {
     return res.end();
   }
   return sendFileCached(req, res, path.join(__dirname, "index.html"), "text/html; charset=utf-8");
-});
+}
 
 async function purgeExpiredSessions() {
   try {
@@ -1148,6 +1163,8 @@ async function purgeExpiredSessions() {
   }
 }
 
+if (!process.env.VERCEL) {
+  const server = http.createServer(handleRequest);
 server.listen(PORT, HOST, async () => {
   console.log("");
   console.log("========================================");
@@ -1177,3 +1194,5 @@ server.listen(PORT, HOST, async () => {
   }
   console.log("");
 });
+
+}

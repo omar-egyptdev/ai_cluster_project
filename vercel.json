@@ -1,0 +1,14 @@
+{
+  "functions": {
+    "api/[...path].js": {
+      "maxDuration": 30
+    }
+  },
+  "redirects": [
+    {
+      "source": "/",
+      "destination": "/api/status",
+      "permanent": false
+    }
+  ]
+}

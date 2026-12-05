@@ -5,6 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Atlas Cluster Control</title>
 
+<script>
+(function(){
+  var base = location.pathname.indexOf("/ai_cluster_project/") === 0 ? "/ai_cluster_project/" : "/";
+  document.write('<script src="' + base + 'atlas-config.js"><\/script>');
+})();
+</script>
+
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
@@ -875,9 +882,9 @@
           <div class="balance-exact" id="bal-exact">Exact: $0.00</div>
           <div class="balance-update-status" id="bal-balance-status" aria-live="polite"></div>
           <div class="balance-actions">
-            <button class="primary" onclick="location.href='/bank.html'"><svg class="i"><use href="#i-arrow-right"/></svg>Open banking console</button>
-            <button onclick="location.href='/bank.html#deposit'"><svg class="i"><use href="#i-plus"/></svg>Deposit funds</button>
-            <button onclick="location.href='/bank.html#send'"><svg class="i"><use href="#i-upload"/></svg>Send money</button>
+            <button class="primary" onclick="location.href=window.atlasSitePath('/bank.html')"><svg class="i"><use href="#i-arrow-right"/></svg>Open banking console</button>
+            <button onclick="location.href=window.atlasSitePath('/bank.html#deposit')"><svg class="i"><use href="#i-plus"/></svg>Deposit funds</button>
+            <button onclick="location.href=window.atlasSitePath('/bank.html#send')"><svg class="i"><use href="#i-upload"/></svg>Send money</button>
           </div>
         </div>
         <div class="balancerow">
@@ -1334,7 +1341,7 @@ function animateBalanceValue(el, target, formatter){
   state.frame = requestAnimationFrame(tick);
 }
 
-function redirectToLogin(){ window.location.href = "/login.html"; }
+function redirectToLogin(){ window.location.href = window.atlasSitePath("/login.html"); }
 async function apiFetch(url, opts){
   const r = await fetch(url, opts);
   if(r.status === 401){ redirectToLogin(); throw new Error("not authenticated"); }
@@ -1400,8 +1407,9 @@ function dedupeById(arr){
 }
 
 function navigate(path, replace){
-  if(replace){ history.replaceState({path}, "", path); }
-  else { history.pushState({path}, "", path); }
+  const target = window.atlasSitePath(path);
+  if(replace){ history.replaceState({path}, "", target); }
+  else { history.pushState({path}, "", target); }
   route();
 }
 window.addEventListener("popstate", route);
@@ -1419,7 +1427,7 @@ const STATIC_ROUTES = {
 };
 
 function route(){
-  const path = window.location.pathname.replace(/\/+$/, "") || "/";
+  const path = window.atlasCurrentPath().replace(/\/+$/, "") || "/";
   const parts = path.split("/").filter(Boolean);
 
   if(STATIC_ROUTES[path] !== undefined){
@@ -1565,6 +1573,7 @@ function toggleTheme(){
 }
 
 function connectSSE(){
+  if (!["localhost", "127.0.0.1"].includes(window.location.hostname)) return;
   try{
     const es=new EventSource("/api/stream");
     es.addEventListener("hello",(ev)=>{ try{ const d=JSON.parse(ev.data); if(d && d.bootTime) serverBootTime=d.bootTime; }catch(e){} });
@@ -2752,7 +2761,7 @@ function buildPaletteItems(){
   items.push({icon:"activity", text:"Go to Events", hint:"Tab", action:()=>navigate("/events")});
   items.push({icon:"wallet", text:"Go to Balance", hint:"Tab", action:()=>navigate("/balance")});
   items.push({icon:"user", text:"Go to Account", hint:"Tab", action:()=>navigate("/account")});
-  items.push({icon:"external", text:"Open banking console", hint:"Action", action:()=>location.href="/bank.html"});
+  items.push({icon:"external", text:"Open banking console", hint:"Action", action:()=>location.href=window.atlasSitePath("/bank.html")});
   items.push({icon:"plus", text:"Add new cluster", hint:"Action", action:()=>openAddModal()});
   items.push({icon:"plus", text:"Create new VM", hint:"Action", action:()=>openVmModal()});
   items.push({icon:"plus", text:"Add new NAS server", hint:"Action", action:()=>openNasModal()});
