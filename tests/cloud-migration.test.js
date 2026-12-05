@@ -104,3 +104,28 @@ test("CI smoke tests exercise Vercel API status and Cloudflare health endpoints"
   assert.match(workflow, /Smoke test deployed Cloudflare Worker/);
   assert.match(workflow, /atlas-cloud-worker\.omar-refat7815\.workers\.dev\/health/);
 });
+
+test("bank GET returns the current billing rate for client interpolation", () => {
+  const server = read("server.js");
+  const sql = read("database/migrations/20261205_001_cloud_runtime.sql");
+  assert.match(server, /billing: billing \? \{/);
+  assert.match(server, /chargePerSecond: String\(billing\.chargePerSecond/);
+  assert.match(sql, /'processed', FALSE,[\s\S]*?'chargePerSecond', v_unit_charge::TEXT/);
+});
+
+test("dashboard and bank interpolate balances locally without polling Neon", () => {
+  for (const file of ["index.html", "bank.html"]) {
+    const html = read(file);
+    assert.match(html, /function projectedMoney\(value\)/);
+    assert.match(html, /function projectedSystemTotal\(values\)/);
+    assert.match(html, /setBillingProjection\(data\)/);
+    assert.match(html, /setInterval\(/);
+  }
+  const worker = read("cloudflare/worker.js");
+  assert.doesNotMatch(worker, /@neondatabase\/serverless|DATABASE_URL/);
+});
+
+test("Cloudflare explicitly exposes the worker on workers.dev", () => {
+  const config = JSON.parse(read("cloudflare/wrangler.jsonc"));
+  assert.equal(config.workers_dev, true);
+});
