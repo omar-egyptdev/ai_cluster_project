@@ -4,10 +4,11 @@
       "maxDuration": 30
     }
   },
-  "rewrites": [
+  "redirects": [
     {
       "source": "/",
-      "destination": "/api/status"
+      "destination": "/api/status",
+      "permanent": false
     }
   ]
 }
