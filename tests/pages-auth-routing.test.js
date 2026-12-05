@@ -56,10 +56,15 @@ test("Vercel API handler exposes the existing server without starting local bill
   const server = read("server.js");
   const api = read("api/[...path].js");
   assert.match(api, /handleRequest/);
+  for (const route of ["api/auth/login.js", "api/auth/logout.js", "api/auth/me.js", "api/bank/deposit.js", "api/bank/transfer.js"]) {
+    assert.match(read(route), /handleRequest/);
+  }
   assert.match(server, /export async function handleRequest/);
   assert.match(server, /Access-Control-Allow-Origin/);
   assert.match(server, /sessionToken: token/);
   assert.match(server, /authorization\.match\(\/\^Bearer\\s\+/);
   assert.match(server, /if \(!process\.env\.VERCEL\)/);
   assert.match(server, /api\/status/);
+  const vercel = JSON.parse(read("vercel.json"));
+  assert.deepEqual(vercel.redirects, [{ source: "/", destination: "/api/status", permanent: false }]);
 });

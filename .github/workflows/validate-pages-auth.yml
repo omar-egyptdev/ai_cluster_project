@@ -15,7 +15,7 @@ on:
       - "package.json"
       - ".github/workflows/validate-pages-auth.yml"
   push:
-    branches: [fix/pages-auth-routing]
+    branches: [fix/pages-auth-routing, fix/vercel-nested-api-routing]
 
 permissions:
   contents: read
@@ -32,5 +32,10 @@ jobs:
       - run: npm ci
       - run: node --check server.js
       - run: node --check "api/[...path].js"
+      - run: node --check api/auth/login.js
+      - run: node --check api/auth/logout.js
+      - run: node --check api/auth/me.js
+      - run: node --check api/bank/deposit.js
+      - run: node --check api/bank/transfer.js
       - run: node --check atlas-config.js
       - run: npm test
