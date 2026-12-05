@@ -34,7 +34,7 @@ const BOOT_TIME = Date.now();
 const POWER_RATE_PER_KWH = 12000;
 let activeBillingUserId = null;
 let fleetPowered = true;
-let billingInFlight = false;
+let billingPromise = null;
 
 /* ---------- SSE clients ---------- */
 const sseClients = new Set();
@@ -131,16 +131,25 @@ function parsePowerKWScaled(value) {
   return amount * multiplier;
 }
 
-async function runBillingTick() {
-  if (billingInFlight) return;
-  billingInFlight = true;
-  try {
+async function runBillingTick({ strict = false } = {}) {
+  if (billingPromise) {
+    try {
+      return await billingPromise;
+    } catch (error) {
+      if (strict) throw error;
+      return null;
+    }
+  }
+
+  const operation = (async () => {
     const { rows } = await pool.query("SELECT atlas_process_billing_tick() AS result");
     let result = rows[0]?.result;
     if (typeof result === "string") result = JSON.parse(result);
-    if (!result) throw new Error("Billing routine returned no result");
+    if (!result || typeof result.powered !== "boolean") {
+      throw new Error("Billing routine returned an invalid result");
+    }
 
-    fleetPowered = result.powered !== false;
+    fleetPowered = result.powered;
     if (result.balanceChanged) {
       await sseBroadcast("bank", {
         type: "balances_updated",
@@ -162,13 +171,23 @@ async function runBillingTick() {
         chargePerSecond: result.chargePerSecond,
         chargeTotal: result.chargeTotal,
         systemBalance: result.systemBalance,
-        elapsedSeconds: result.elapsedSeconds
+        elapsedSeconds: result.elapsedSeconds,
+        requestedElapsedSeconds: result.requestedElapsedSeconds,
+        settledAt: result.settledAt
       });
     }
+    return result;
+  })();
+
+  billingPromise = operation;
+  try {
+    return await operation;
   } catch (error) {
-    console.error("Billing tick failed:", error.message);
+    console.error("Billing tick failed:", error?.message || String(error));
+    if (strict) throw error;
+    return null;
   } finally {
-    billingInFlight = false;
+    if (billingPromise === operation) billingPromise = null;
   }
 }
 
@@ -765,6 +784,8 @@ async function handleBank(req, res, url) {
       return sendJson(res, 400, { error: "Invalid amount" });
     }
 
+    // Settle all accrued operating costs before newly deposited funds enter the pool.
+    await runBillingTick({ strict: true });
     const updated = await pool.query(
       `UPDATE users SET balance = balance + $1 WHERE id = $2
        RETURNING id, username, balance`,
@@ -797,6 +818,8 @@ async function handleBank(req, res, url) {
     );
     if (!recipient.rows.length) return sendJson(res, 404, { error: "Recipient not found" });
 
+    // Settle first, so the sender's funds check includes the latest electricity cost.
+    await runBillingTick({ strict: true });
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
@@ -909,6 +932,10 @@ async function handleApi(req, res, url) {
   }
 
   if (resource === "clusters") {
+    if (["POST", "PUT", "DELETE"].includes(method)) {
+      // Charge the preceding period using the old cluster power/load configuration.
+      await runBillingTick({ strict: true });
+    }
     if (method === "GET" && !id) {
       const { rows } = await pool.query("SELECT * FROM clusters ORDER BY strength DESC, name ASC");
       return sendJson(res, 200, rows.map(mapCluster));
@@ -1076,6 +1103,34 @@ async function handleApi(req, res, url) {
 async function requestHandler(req, res) {
   const url = new URL(req.url, `http://${req.headers.host}`);
 
+  /* ---------- authenticated Cloudflare billing scheduler ---------- */
+  if (url.pathname === "/api/internal/billing/tick") {
+    if (req.method !== "POST") return sendJson(res, 405, { error: "method not allowed" });
+    const secret = process.env.ATLAS_BILLING_CRON_SECRET;
+    const supplied = String(req.headers.authorization || "");
+    const expected = secret ? "Bearer " + secret : "";
+    const suppliedBuffer = Buffer.from(supplied);
+    const expectedBuffer = Buffer.from(expected);
+    const authorized = !!secret &&
+      suppliedBuffer.length === expectedBuffer.length &&
+      crypto.timingSafeEqual(suppliedBuffer, expectedBuffer);
+    if (!authorized) return sendJson(res, 401, { error: "unauthorized" });
+
+    try {
+      const result = await runBillingTick({ strict: true });
+      return sendJson(res, 200, {
+        ok: true,
+        processed: !!result?.processed,
+        powered: result?.powered ?? fleetPowered,
+        elapsedSeconds: result?.elapsedSeconds ?? 0,
+        settledAt: result?.settledAt ?? null
+      });
+    } catch (error) {
+      console.error("Scheduled billing settlement failed:", error?.message || String(error));
+      return sendJson(res, 503, { error: "billing settlement failed; elapsed time will be retried" });
+    }
+  }
+
   /* ---------- auth routes ---------- */
   if (url.pathname.startsWith("/api/auth/")) {
     try {
@@ -1196,6 +1251,17 @@ export async function handleRequest(req, res) {
   if (req.method === "OPTIONS") {
     res.writeHead(!origin || origin === allowedOrigin ? 204 : 403);
     return res.end();
+  }
+
+  const requestPath = new URL(req.url || "/", "https://atlas.internal").pathname;
+  if (process.env.VERCEL && req.method === "GET" &&
+      (requestPath === "/" || requestPath === "/api/status")) {
+    return sendJson(res, 200, {
+      text: "This is the backend server of Atlas Cluster Control.",
+      service: "Atlas Cluster Control API",
+      status: "online",
+      frontend: "GitHub Pages"
+    });
   }
 
   try {
