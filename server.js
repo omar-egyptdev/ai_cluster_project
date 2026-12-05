@@ -14,7 +14,7 @@ const HOST = "0.0.0.0";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-if (!process.env.DATABASE_URL) {
+if (!process.env.DATABASE_URL && !process.env.VERCEL) {
   console.error("FATAL: DATABASE_URL is not set. Add it to your .env file.");
   process.exit(1);
 }
