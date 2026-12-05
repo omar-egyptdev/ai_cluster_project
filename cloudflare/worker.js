@@ -1,6 +1,4 @@
-import pg from "pg";
-
-const { Client } = pg;
+import { neon } from "@neondatabase/serverless";
 const HUB_NAME = "atlas-primary";
 const ALARM_INTERVAL_MS = 1000;
 const FALLBACK_RETRY_MS = 5000;
@@ -208,20 +206,10 @@ export class AtlasRealtimeHub {
 
   async alarm() {
     try {
-      const client = new Client({
-        connectionString: this.env.ATLAS_DB.connectionString,
-        max: 1,
-        connectionTimeoutMillis: 10000
-      });
-
-      let result;
-      try {
-        await client.connect();
-        const query = await client.query("SELECT atlas_process_billing_tick() AS result");
-        result = query.rows[0]?.result;
-      } finally {
-        await client.end().catch(() => {});
-      }
+      if (!this.env.DATABASE_URL) throw new Error("DATABASE_URL secret is not configured");
+      const sql = neon(this.env.DATABASE_URL);
+      const rows = await sql`SELECT atlas_process_billing_tick() AS result`;
+      let result = rows[0]?.result;
 
       if (typeof result === "string") result = JSON.parse(result);
       if (!result || typeof result.powered !== "boolean") {
