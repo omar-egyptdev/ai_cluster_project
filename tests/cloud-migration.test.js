@@ -100,7 +100,7 @@ test("CI smoke tests exercise Vercel API status and Cloudflare health endpoints"
   const workflow = read(".github/workflows/validate-cloud-migration.yml");
   assert.match(workflow, /Smoke test Vercel preview status endpoint/);
   assert.match(workflow, /BASE="https:\/\/atlas-cluster-control-git-cloud-migratio-6ee036-omar782projects\.vercel\.app"/);
-  assert.match(workflow, /"$BASE\/api\/status"/);
+  assert.ok(workflow.includes('"$BASE/api/status"'));
   assert.match(workflow, /Smoke test deployed Cloudflare Worker/);
   assert.match(workflow, /atlas-cloud-worker\.omar-refat7815\.workers\.dev\/health/);
 });
