@@ -49,3 +49,16 @@ jobs:
       - name: Deploy Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+      - name: Verify published Atlas homepage
+        shell: bash
+        env:
+          PAGES_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          set -euo pipefail
+          test -n "$PAGES_URL"
+          code="$(curl --connect-timeout 10 --max-time 30 -sS -o /tmp/atlas-pages-home.html -w '%{http_code}' "$PAGES_URL" || true)"
+          echo "GitHub Pages homepage returned HTTP $code"
+          test "$code" = "200"
+          grep -F '<title>Atlas Cluster Control</title>' /tmp/atlas-pages-home.html
+          grep -F 'atlas-config.js' /tmp/atlas-pages-home.html
