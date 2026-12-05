@@ -24,9 +24,12 @@ DECLARE
   v_last_billed_at TIMESTAMPTZ;
   v_was_powered BOOLEAN;
   v_elapsed_seconds INTEGER := 0;
+  v_requested_elapsed_seconds INTEGER := 0;
   v_total_kw NUMERIC := 0;
   v_charge_per_second NUMERIC := 0;
+  v_unit_charge NUMERIC := 0;
   v_charge_total NUMERIC := 0;
+  v_next_powered BOOLEAN := TRUE;
   v_total_balance NUMERIC := 0;
   v_balance_hash_before TEXT;
   v_balance_hash_after TEXT;
@@ -88,15 +91,16 @@ BEGIN
   END IF;
 
   IF COALESCE(v_was_powered, TRUE) THEN
-    v_elapsed_seconds := LEAST(
-      60,
-      GREATEST(1, FLOOR(EXTRACT(EPOCH FROM (v_now - COALESCE(v_last_billed_at, v_now - INTERVAL '1 second'))))::INTEGER)
+    -- Catch up the entire powered interval; do not silently cap 15-minute batches.
+    v_requested_elapsed_seconds := GREATEST(
+      1,
+      FLOOR(EXTRACT(EPOCH FROM (v_now - COALESCE(v_last_billed_at, v_now - INTERVAL '1 second')))::INTEGER)
     );
   ELSE
-    -- When funds are restored after a power suspension, resume from this tick.
-    -- Never back-charge the period during which the fleet was stopped.
-    v_elapsed_seconds := 1;
+    -- A suspended fleet only attempts one second after a later balance restoration.
+    v_requested_elapsed_seconds := 1;
   END IF;
+  v_elapsed_seconds := v_requested_elapsed_seconds;
 
   SELECT COALESCE(SUM(
     (power_match.parts[1])::NUMERIC
@@ -119,7 +123,8 @@ BEGIN
   WHERE power_match.parts IS NOT NULL;
 
   v_charge_per_second := v_total_kw * 12000::NUMERIC / 3600::NUMERIC;
-  v_charge_total := ROUND(v_charge_per_second, 2) * v_elapsed_seconds;
+  v_unit_charge := ROUND(v_charge_per_second, 2);
+  v_charge_total := v_unit_charge * v_elapsed_seconds;
 
   IF v_charge_total <= 0 THEN
     SELECT md5(COALESCE(string_agg(id::TEXT || ':' || balance::TEXT, '|' ORDER BY id), ''))
@@ -153,7 +158,23 @@ BEGIN
   FROM users
   WHERE balance > 0;
 
+  v_next_powered := TRUE;
   IF v_total_balance < v_charge_total THEN
+    -- Charge only the whole seconds the combined positive balances can cover.
+    -- The remaining unpaid fraction is not debited; the fleet then suspends.
+    v_next_powered := FALSE;
+    IF v_unit_charge > 0 AND v_total_balance >= v_unit_charge THEN
+      v_elapsed_seconds := LEAST(
+        v_requested_elapsed_seconds,
+        FLOOR(v_total_balance / v_unit_charge)::INTEGER
+      );
+    ELSE
+      v_elapsed_seconds := 0;
+    END IF;
+    v_charge_total := v_unit_charge * v_elapsed_seconds;
+  END IF;
+
+  IF v_elapsed_seconds = 0 THEN
     SELECT md5(COALESCE(string_agg(id::TEXT || ':' || balance::TEXT, '|' ORDER BY id), ''))
       INTO v_balance_hash_after
     FROM users;
@@ -168,10 +189,12 @@ BEGIN
     RETURN jsonb_build_object(
       'processed', TRUE,
       'powered', FALSE,
-      'elapsedSeconds', v_elapsed_seconds,
+      'elapsedSeconds', 0,
+      'requestedElapsedSeconds', v_requested_elapsed_seconds,
       'totalKW', v_total_kw::TEXT,
-      'chargePerSecond', v_charge_per_second::TEXT,
-      'chargeTotal', v_charge_total::TEXT,
+      'chargePerSecond', v_unit_charge::TEXT,
+      'chargeTotal', '0.00',
+      'settledAt', v_now,
       'balanceChanged', v_balance_changed,
       'balanceHash', v_balance_hash_after,
       'systemBalance', v_total_balance::TEXT,
@@ -253,7 +276,7 @@ BEGIN
   FROM users;
 
   UPDATE atlas_runtime_state
-  SET fleet_powered = TRUE,
+  SET fleet_powered = v_next_powered,
       last_billed_at = v_now,
       last_balance_hash = v_balance_hash_after,
       updated_at = NOW()
@@ -261,11 +284,13 @@ BEGIN
 
   RETURN jsonb_build_object(
     'processed', TRUE,
-    'powered', TRUE,
+    'powered', v_next_powered,
     'elapsedSeconds', v_elapsed_seconds,
+    'requestedElapsedSeconds', v_requested_elapsed_seconds,
     'totalKW', v_total_kw::TEXT,
-    'chargePerSecond', v_charge_per_second::TEXT,
+    'chargePerSecond', v_unit_charge::TEXT,
     'chargeTotal', v_charge_total::TEXT,
+    'settledAt', v_now,
     'balanceChanged', v_balance_changed,
     'balanceHash', v_balance_hash_after,
     'systemBalance', v_total_balance::TEXT,
