@@ -655,8 +655,10 @@ async function getSessionUser(req) {
 }
 
 async function deleteSession(req) {
+  const authorization = String(req.headers?.authorization || "");
+  const bearerToken = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
   const cookies = parseCookies(req);
-  const token = cookies[SESSION_COOKIE];
+  const token = bearerToken || cookies[SESSION_COOKIE];
   if (token) {
     await pool.query(`DELETE FROM sessions WHERE token = $1`, [token]);
   }
