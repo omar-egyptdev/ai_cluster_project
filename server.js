@@ -32,7 +32,7 @@ pool.on("error", (err) => {
 });
 
 const BOOT_TIME = Date.now();
-const POWER_RATE_PER_KWH = 0.12;
+const POWER_RATE_PER_KWH = 12000;
 let activeBillingUserId = null;
 let fleetPowered = true;
 let billingInFlight = false;
@@ -126,14 +126,13 @@ async function runBillingTick() {
         return;
       }
 
-      // Split the bill in proportion to each account's balance. PostgreSQL
-      // NUMERIC performs the calculations, avoiding JavaScript Number
-      // precision loss for the project's very large account balances.
-      // Largest-remainder cent allocation makes the debits add up exactly
-      // to the rounded bill without overdrawing small accounts.
+      // Split the bill in proportion to each account's balance. Any fractional
+      // cent left from a prior tick is carried forward per account, preventing
+      // repeated rounding from favoring accounts with lower IDs.
+      // PostgreSQL NUMERIC keeps the calculations precise for very large balances.
       await client.query(
         `WITH positive_accounts AS (
-           SELECT id, balance
+           SELECT id, balance, billing_remainder
            FROM users
            WHERE balance > 0
          ),
@@ -141,11 +140,12 @@ async function runBillingTick() {
            SELECT SUM(balance) AS amount
            FROM positive_accounts
          ),
-         raw_shares AS (
+         adjusted_shares AS (
            SELECT
              p.id,
              p.balance,
-             ROUND($1::numeric, 2) * p.balance / NULLIF(t.amount, 0) AS raw_share
+             (ROUND($1::numeric, 2) * p.balance / NULLIF(t.amount, 0))
+               + p.billing_remainder AS adjusted_share
            FROM positive_accounts p
            CROSS JOIN total t
          ),
@@ -153,13 +153,16 @@ async function runBillingTick() {
            SELECT
              id,
              balance,
-             TRUNC(raw_share, 2) AS base_debit,
-             raw_share - TRUNC(raw_share, 2) AS fractional_cent
-           FROM raw_shares
+             adjusted_share,
+             TRUNC(adjusted_share, 2) AS base_debit,
+             adjusted_share - TRUNC(adjusted_share, 2) AS fractional_cent
+           FROM adjusted_shares
          ),
          ranked_shares AS (
            SELECT
              id,
+             balance,
+             adjusted_share,
              base_debit,
              fractional_cent,
              ROW_NUMBER() OVER (
@@ -175,14 +178,17 @@ async function runBillingTick() {
                WHEN position <= ((ROUND($1::numeric, 2) - allocated) * 100)
                  THEN 0.01::numeric
                ELSE 0::numeric
-             END AS debit
+             END AS debit,
+             adjusted_share
            FROM ranked_shares
          )
          UPDATE users AS u
-         SET balance = u.balance - f.debit
+         SET
+           balance = u.balance - f.debit,
+           billing_remainder = f.adjusted_share - f.debit
          FROM final_shares AS f
          WHERE u.id = f.id
-           AND f.debit > 0`,
+           AND (f.debit <> 0 OR u.billing_remainder <> f.adjusted_share - f.debit)`,
         [charge]
       );
       await client.query("COMMIT");
@@ -221,6 +227,13 @@ async function ensureSchema() {
   await pool.query(`
     ALTER TABLE users
     ALTER COLUMN balance TYPE NUMERIC(1000,2)
+  `);
+
+  // Persist fractional-cent billing carry so tiny proportional shares accumulate
+  // fairly across ticks instead of repeatedly favoring the same account IDs.
+  await pool.query(`
+    ALTER TABLE users
+    ADD COLUMN IF NOT EXISTS billing_remainder NUMERIC(1000,1000) NOT NULL DEFAULT 0
   `);
 
   await pool.query(`
