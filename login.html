@@ -1,0 +1,539 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sign in — Atlas Cluster Control</title>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+
+<style>
+  :root{
+    --bg:#14150f;
+    --surface:#191a14;
+    --surface-2:#1b1c15;
+    --surface-3:#23241c;
+    --border:#33352c;
+    --border-strong:#4a4c41;
+
+    --text:#f4f2ea;
+    --text-dim:#b3b3a8;
+    --text-faint:#6f7167;
+
+    --accent:#7fa878;
+    --accent-dim:#4a6a46;
+    --accent-ghost:#202a1e;
+    --accent-ring:rgba(127,168,120,.35);
+
+    --ok:#7fa878;
+    --warn:#d1a24a;
+    --err:#d98080;
+
+    --r-sm:3px;
+    --r-md:4px;
+    --r-lg:6px;
+
+    --sp-1:4px;
+    --sp-2:8px;
+    --sp-3:12px;
+    --sp-4:16px;
+    --sp-5:20px;
+    --sp-6:24px;
+    --sp-8:32px;
+    --sp-10:40px;
+
+    --fs-xs:11px;
+    --fs-sm:12px;
+    --fs-base:13px;
+    --fs-md:14px;
+    --fs-lg:16px;
+    --fs-xl:20px;
+    --fs-2xl:28px;
+
+    --font-ui:"Space Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono:"JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+    --shadow-overlay:none;
+
+    --transition-fast:120ms ease-out;
+    --transition-base:180ms ease-out;
+   --on-accent:#101210;
+   --shadow-modal:none;
+  }
+
+  body.light{
+    --bg:#f4f2ea;
+    --surface:#ffffff;
+    --surface-2:#eae7dc;
+    --surface-3:#e0dccf;
+    --border:#d9d5c6;
+    --border-strong:#b8b4a4;
+
+    --text:#101210;
+    --text-dim:#55584f;
+    --text-faint:#90928a;
+
+    --accent:#3d5c3a;
+    --accent-dim:#a9bba3;
+    --accent-ghost:#e4ead9;
+    --accent-ring:rgba(61,92,58,.35);
+
+    --ok:#3d5c3a;
+    --warn:#a6741b;
+    --err:#a8433f;
+
+    --shadow-overlay:none;
+   --on-accent:#f4f2ea;
+   --shadow-modal:none;
+  }
+
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0;
+    background:var(--bg);
+    color:var(--text);
+    font-family:var(--font-ui);
+    font-size:var(--fs-base);
+    line-height:1.45;
+    font-feature-settings:"tnum" 1;
+    -webkit-font-smoothing:antialiased;
+    -moz-osx-font-smoothing:grayscale;
+    transition:background-color var(--transition-base), color var(--transition-base);
+    display:flex;flex-direction:column;
+    align-items:center;justify-content:center;
+    padding:var(--sp-5);
+  }
+  .i{
+    width:16px;height:16px;display:inline-block;flex-shrink:0;
+    stroke:currentColor;fill:none;
+    stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;
+    vertical-align:-2px;
+  }
+  .i-sm{width:14px;height:14px}
+  .i-xs{width:12px;height:12px}
+  .i-lg{width:20px;height:20px}
+  button{font-family:inherit;font-size:inherit}
+
+  .topright{
+    position:fixed;top:var(--sp-4);right:var(--sp-4);
+    display:flex;gap:var(--sp-2);align-items:center;
+    z-index:10;
+  }
+  .theme-btn{
+    width:32px;height:32px;
+    display:grid;place-items:center;
+    background:var(--surface);
+    border:1px solid var(--border);
+    border-radius:var(--r-sm);
+    color:var(--text-dim);
+    cursor:pointer;
+    transition:border-color var(--transition-fast),
+               background-color var(--transition-fast),
+               color var(--transition-fast);
+    padding:0;
+    font-size:14px;
+    line-height:1;
+  }
+  .theme-btn:hover{
+    border-color:var(--border-strong);
+    background:var(--surface-2);
+    color:var(--text);
+  }
+
+  .loginwrap{
+    width:100%;max-width:380px;
+  }
+
+  .brand{
+    display:flex;align-items:center;gap:var(--sp-3);
+    margin-bottom:var(--sp-6);
+    justify-content:center;
+  }
+  .brand .logo{
+    width:34px;height:34px;
+    border-radius:var(--r-sm);
+    border:1px solid var(--border);
+    display:grid;place-items:center;
+    color:var(--text-dim);
+    background:var(--surface);
+    flex-shrink:0;
+  }
+  .brand .logo svg{width:18px;height:18px}
+  .brandtext b{
+    display:block;
+    font-size:var(--fs-md);
+    font-weight:600;
+    color:var(--text);
+    letter-spacing:-.005em;
+  }
+  .brandtext small{
+    display:block;
+    font-size:var(--fs-xs);
+    color:var(--text-faint);
+    margin-top:1px;
+    letter-spacing:.02em;
+  }
+
+  .card{
+    background:var(--surface);
+    border:1px solid var(--border);
+    border-radius:var(--r-md);
+    padding:var(--sp-6);
+  }
+
+  .card h2{
+    margin:0 0 4px;
+    font-size:var(--fs-lg);
+    font-weight:600;
+    color:var(--text);
+    letter-spacing:-.005em;
+  }
+  .card .sub{
+    font-size:var(--fs-sm);
+    color:var(--text-dim);
+    margin-bottom:var(--sp-5);
+    line-height:1.55;
+    letter-spacing:.005em;
+  }
+
+  .field{display:flex;flex-direction:column;gap:6px;margin-bottom:var(--sp-3)}
+  .field label{
+    font-size:var(--fs-xs);
+    color:var(--text-faint);
+    text-transform:uppercase;
+    letter-spacing:.06em;
+    font-weight:500;
+  }
+  .field input{
+    background:var(--surface-2);
+    color:var(--text);
+    border:1px solid var(--border);
+    border-radius:var(--r-sm);
+    padding:8px 11px;
+    font-size:var(--fs-base);
+    height:34px;
+    width:100%;
+    outline:none;
+    font-family:inherit;
+    transition:border-color var(--transition-fast),
+               box-shadow var(--transition-fast),
+               background-color var(--transition-fast);
+  }
+  .field input::placeholder{color:var(--text-faint)}
+  .field input:focus{
+    border-color:var(--border-strong);
+    background:var(--surface);
+    box-shadow:0 0 0 3px var(--accent-ghost);
+  }
+  .field.invalid input{
+    border-color:var(--err);
+    background:rgba(201,111,111,.06);
+  }
+
+  button.primary{
+    background:var(--accent);
+    border:1px solid var(--accent);
+    color:var(--on-accent);
+    padding:0 var(--sp-4);
+    height:34px;
+    border-radius:var(--r-sm);
+    cursor:pointer;
+    font-weight:500;
+    font-size:var(--fs-base);
+    letter-spacing:.005em;
+    width:100%;
+    margin-top:var(--sp-2);
+    transition:filter var(--transition-fast), opacity var(--transition-fast);
+  }
+  button.primary:hover{filter:brightness(1.06)}
+  button.primary:active{filter:brightness(.98)}
+  button.primary:disabled{opacity:.5;cursor:not-allowed;filter:none}
+
+
+  .error{
+    display:none;
+    background:rgba(201,111,111,.08);
+    border:1px solid rgba(201,111,111,.30);
+    color:var(--err);
+    border-radius:var(--r-sm);
+    padding:8px 11px;
+    font-size:var(--fs-sm);
+    margin-bottom:var(--sp-3);
+    line-height:1.5;
+    letter-spacing:.005em;
+  }
+  body.light .error{
+    background:rgba(176,94,94,.08);
+    border-color:rgba(176,94,94,.30);
+  }
+  .error.show{display:block}
+
+  .footer{
+    text-align:center;
+    color:var(--text-faint);
+    font-size:var(--fs-xs);
+    margin-top:var(--sp-5);
+    line-height:1.6;
+    letter-spacing:.02em;
+  }
+
+  /* ============================================================
+     PAGE LOAD OVERLAY
+     ============================================================ */
+  @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;400;500;600&display=swap');
+
+  .page-loader{
+    position:fixed;inset:0;
+    background:var(--bg);
+    display:grid;place-items:center;
+    z-index:9999;
+    color:var(--accent);
+    opacity:1;
+    transition:opacity 420ms ease-out;
+    pointer-events:none;
+  }
+  .page-loader-hide{opacity:0}
+
+  .page-loader-inner{
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    gap:22px;
+  }
+
+  .page-loader-ring{
+    width:32px;height:32px;
+    animation:page-loader-spin 1s linear infinite;
+  }
+  .page-loader-ring circle{
+    stroke-width:2;
+    opacity:.85;
+  }
+
+  .page-loader-word{
+    font-family:"Space Grotesk", "IBM Plex Sans", system-ui, sans-serif;
+    font-size:15px;
+    font-weight:400;
+    letter-spacing:.32em;
+    text-transform:uppercase;
+    display:inline-flex;
+    align-items:center;
+    color:var(--text);
+    user-select:none;
+  }
+  .page-loader-word span{
+    display:inline-block;
+    opacity:0;
+    transform:translateY(4px);
+    animation:page-loader-letter 1.5s ease-in-out infinite;
+  }
+  .page-loader-word span:nth-child(1){animation-delay:0ms}
+  .page-loader-word span:nth-child(2){animation-delay:90ms}
+  .page-loader-word span:nth-child(3){animation-delay:180ms}
+  .page-loader-word span:nth-child(4){animation-delay:270ms}
+  .page-loader-word span:nth-child(5){animation-delay:360ms}
+  .page-loader-word span:nth-child(6){animation-delay:450ms}
+  .page-loader-word span:nth-child(7){animation-delay:540ms}
+
+  @keyframes page-loader-spin{
+    to{transform:rotate(360deg)}
+  }
+
+  @keyframes page-loader-letter{
+    0%   {opacity:0; transform:translateY(4px);}
+    18%  {opacity:1; transform:translateY(0);}
+    62%  {opacity:1; transform:translateY(0);}
+    82%  {opacity:0; transform:translateY(-3px);}
+    100% {opacity:0; transform:translateY(4px);}
+  }
+
+  @media(prefers-reduced-motion:reduce){
+    *{transition:none!important;animation:none!important}
+    .page-loader-ring{animation:none}
+  }
+
+  /* ── Porel skin: flat paper surfaces, mono micro-labels, white→green primary ── */
+  html{scroll-behavior:smooth}
+  body button.primary, body .actions button.primary{
+    background-color:#ffffff;
+    background-image:linear-gradient(90deg,#2f4a2d 50%,#ffffff 50%);
+    background-size:205% 100%;background-position:100% 50%;background-repeat:no-repeat;
+    color:#0e100e;border:1px solid rgba(0,0,0,.16);filter:none;
+    transition:background-position .3s ease,color .2s ease,border-color .2s ease;
+  }
+  body button.primary:hover, body .actions button.primary:hover{
+    background-position:0 0;color:#ffffff;border-color:#2f4a2d;filter:none;
+  }
+  body.light button.primary{color:#0e100e}
+  body.light button.primary:hover{color:#ffffff}
+  ::selection{background:var(--accent-ghost);color:var(--text)}
+
+</style>
+</head>
+<body>
+
+<div id="page-loader" class="page-loader" aria-hidden="true">
+  <div class="page-loader-inner">
+    <svg class="page-loader-ring" viewBox="0 0 50 50">
+      <circle cx="25" cy="25" r="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-dasharray="30 110">
+        <animateTransform attributeName="transform" type="rotate" from="0 25 25" to="360 25 25" dur="1s" repeatCount="indefinite"/>
+      </circle>
+    </svg>
+    <div class="page-loader-word" aria-hidden="true">
+      <span>L</span><span>o</span><span>a</span><span>d</span><span>i</span><span>n</span><span>g</span>
+    </div>
+  </div>
+</div>
+<script>
+(function(){
+  const overlay = document.getElementById("page-loader");
+  window.__pageLoaderStartedAt = Date.now();
+  if(!overlay) return;
+  window.hidePageLoader = function(){
+    const elapsed = Date.now() - (window.__pageLoaderStartedAt || Date.now());
+    const wait = Math.max(0, 250 - elapsed);
+    setTimeout(function(){
+      var ov = document.getElementById("page-loader");
+      if(!ov) return;
+      ov.classList.add("page-loader-hide");
+      ov.addEventListener("transitionend", function(){ ov.remove(); }, { once: true });
+      setTimeout(function(){ ov.remove(); }, 900);
+    }, wait);
+  };
+})();
+</script>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-stack" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="5" rx="1"/><rect x="4" y="10" width="16" height="5" rx="1"/><rect x="4" y="17" width="16" height="4" rx="1"/><path d="M7 5.5h.01M7 12.5h.01M7 19h.01"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z"/></symbol>
+  </defs>
+</svg>
+
+<div class="topright">
+  <button class="theme-btn" id="themeicon" onclick="toggleTheme()" title="Toggle theme"><svg class="i"><use href="#i-sun"/></svg></button>
+</div>
+
+<div class="loginwrap">
+  <div class="brand">
+    <div class="logo">
+      <svg class="i"><use href="#i-stack"/></svg>
+    </div>
+    <div class="brandtext">
+      <b>Atlas Cluster Control</b>
+      <small>Infrastructure console</small>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Sign in</h2>
+    <div class="sub">Authorized accounts only. Enter your credentials to access the Atlas console.</div>
+
+    <div class="error" id="error"></div>
+
+    <form id="loginform" onsubmit="return doLogin(event)" autocomplete="on">
+      <div class="field" id="f-username">
+        <label for="username">Username</label>
+        <input type="text" id="username" name="username" autocomplete="username" maxlength="40" autofocus>
+      </div>
+      <div class="field" id="f-password">
+        <label for="password">Password</label>
+        <input type="password" id="password" name="password" autocomplete="current-password" maxlength="80">
+      </div>
+      <button class="primary" id="submitbtn" type="submit">Sign in</button>
+    </form>
+  </div>
+
+  <div class="footer">
+    Atlas Infrastructure Console · Private access
+  </div>
+</div>
+
+<script>
+const LS_THEME="atlas-theme";
+function icon(name){return '<svg class="i"><use href="#i-'+name+'"/></svg>'}
+
+function lsSave(key,data){try{localStorage.setItem(key,JSON.stringify(data));}catch(e){}}
+function lsLoad(key){try{const raw=localStorage.getItem(key);return raw?JSON.parse(raw):null;}catch(e){return null;}}
+
+function loadTheme(){
+  if(lsLoad(LS_THEME) !== "dark"){
+    document.body.classList.add("light");
+    document.getElementById("themeicon").innerHTML=icon("moon");
+  }
+}
+function toggleTheme(){
+  const light=!document.body.classList.contains("light");
+  document.body.classList.toggle("light",light);
+  document.getElementById("themeicon").innerHTML=icon(light?"moon":"sun");
+  lsSave(LS_THEME,light?"light":"dark");
+}
+
+function showError(msg){
+  const el=document.getElementById("error");
+  el.textContent=msg;
+  el.classList.add("show");
+}
+function clearError(){
+  const el=document.getElementById("error");
+  el.textContent="";
+  el.classList.remove("show");
+}
+
+async function doLogin(ev){
+  ev.preventDefault();
+  clearError();
+
+  const uField=document.getElementById("f-username");
+  const pField=document.getElementById("f-password");
+  uField.classList.remove("invalid");
+  pField.classList.remove("invalid");
+
+  const username=document.getElementById("username").value.trim();
+  const password=document.getElementById("password").value;
+
+  if(!username){ uField.classList.add("invalid"); showError("Please enter your username."); return false; }
+  if(!password){ pField.classList.add("invalid"); showError("Please enter your password."); return false; }
+
+  const btn=document.getElementById("submitbtn");
+  if(btn.disabled) return false;
+  const original=btn.textContent;
+  btn.disabled=true;
+  btn.textContent="Signing in…";
+
+  try{
+    const r=await fetch("/api/auth/login",{
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({username,password})
+    });
+    const text=await r.text();
+    let data=null; try{ data=text?JSON.parse(text):null; }catch(e){}
+
+    if(r.ok && data && data.ok){
+      window.location.href="/";
+      return false;
+    }
+
+    const msg=(data&&data.error)||"Invalid login";
+    if(msg==="Invalid password"){ pField.classList.add("invalid"); }
+    else { uField.classList.add("invalid"); }
+    showError(msg);
+  }catch(e){
+    showError("Could not reach the server. Is it running?");
+  }finally{
+    btn.disabled=false;
+    btn.textContent=original;
+  }
+  return false;
+}
+
+loadTheme();
+  if(typeof window.hidePageLoader === "function") window.hidePageLoader();
+</script>
+</body>
+</html>
