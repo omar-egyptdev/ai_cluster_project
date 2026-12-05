@@ -26,5 +26,6 @@
         "AtlasRealtimeHub"
       ]
     }
-  ]
+  ],
+  "workers_dev": true
 }
