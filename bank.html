@@ -1182,7 +1182,7 @@ function lsSave(key,data){try{localStorage.setItem(key,JSON.stringify(data));}ca
 function lsLoad(key){try{const raw=localStorage.getItem(key);return raw?JSON.parse(raw):null;}catch(e){return null;}}
 
 function expandMoneyExponent(text){
-  const match = /^([+-]?)(\\d+)(?:\\.(\\d*))?[eE]([+-]?\\d+)$/.exec(text);
+  const match = /^([+-]?)(\d+)(?:\.(\d*))?[eE]([+-]?\d+)$/.exec(text);
   if(!match) return text;
   const sign = match[1];
   const whole = match[2];
@@ -1197,11 +1197,11 @@ function expandMoneyExponent(text){
 function parseMoneyParts(value){
   let raw = String(value ?? "0").trim();
   raw = expandMoneyExponent(raw);
-  const match = /^([+-]?)(\\d+)(?:\\.(\\d*))?$/.exec(raw);
+  const match = /^([+-]?)(\d+)(?:\.(\d*))?$/.exec(raw);
   if(!match) return { negative:false, whole:"0", fraction:"00" };
   return {
     negative:match[1] === "-",
-    whole:match[2].replace(/^0+(?=\\d)/,""),
+    whole:match[2].replace(/^0+(?=\d)/,""),
     fraction:(match[3] || "").padEnd(2,"0").slice(0,2)
   };
 }
@@ -1215,7 +1215,7 @@ function moneyToCents(value){
 function moneyCentsToText(cents){
   const negative = cents < 0n;
   const digits = (negative ? -cents : cents).toString().padStart(3,"0");
-  const whole = digits.slice(0,-2).replace(/^0+(?=\\d)/,"");
+  const whole = digits.slice(0,-2).replace(/^0+(?=\d)/,"");
   return (negative ? "-" : "") + (whole || "0") + "." + digits.slice(-2);
 }
 
@@ -1227,7 +1227,7 @@ function sumMoneyValues(values){
 
 function formatMoneyExact(value){
   const p = parseMoneyParts(value);
-  const grouped = p.whole.replace(/\\B(?=(\\d{3})+(?!\\d))/g,",");
+  const grouped = p.whole.replace(/\B(?=(\d{3})+(?!\d))/g,",");
   return (p.negative ? "-$" : "$") + grouped + "." + p.fraction;
 }
 
@@ -1237,14 +1237,14 @@ function formatMoney(value){
   const whole = p.whole || "0";
   if(whole.length < 4){
     const fraction = p.fraction.replace(/0+$/,"");
-    return sign + whole.replace(/\\B(?=(\\d{3})+(?!\\d))/g,",") + (fraction ? "." + fraction : "");
+    return sign + whole.replace(/\B(?=(\d{3})+(?!\d))/g,",") + (fraction ? "." + fraction : "");
   }
 
   const units = ["K","M","B","T","Qa","Qi","Sx","Sp","Oc","No","Dc"];
   const group = Math.floor((whole.length - 1) / 3);
   if(group > units.length){
     const exponent = whole.length - 1;
-    const fraction = (whole.slice(1,2) || "0");
+    const fraction = whole.slice(1,2) || "0";
     return sign + whole[0] + "." + fraction + "e+" + exponent;
   }
 
@@ -1304,7 +1304,6 @@ function animateBalanceValue(el, target, formatter){
   }
 
   if(!initialized || displayed === null){
-    if(previous && previous.frame) cancelAnimationFrame(previous.frame);
     el.textContent = formatter(moneyCentsToText(next));
     el.dataset.balanceCents = next.toString();
     el.dataset.balanceInitialized = "1";
@@ -1358,74 +1357,6 @@ function animateBalanceValue(el, target, formatter){
       setBalanceUpdateStatus(el,from,next,true);
     }
   }
-  state.frame = requestAnimationFrame(tick);
-}
-
-const balanceAnimationStates = new WeakMap();
-
-function animateBalanceValue(el, target, formatter) {
-  if (!el) return;
-  const next = Number(target);
-  if (!Number.isFinite(next)) return;
-
-  const previous = balanceAnimationStates.get(el);
-  const initialized = el.dataset.balanceInitialized === "1";
-  const displayed = previous ? previous.current : Number(el.dataset.balanceValue);
-
-  if (!initialized || !Number.isFinite(displayed)) {
-    if (previous && previous.frame) cancelAnimationFrame(previous.frame);
-    el.textContent = formatter(next);
-    el.dataset.balanceValue = String(next);
-    el.dataset.balanceInitialized = "1";
-    el.classList.remove("balance-counting", "balance-down");
-    balanceAnimationStates.set(el, { current: next, target: next, frame: 0 });
-    return;
-  }
-
-  if (previous && Math.abs(previous.target - next) < 0.001) return;
-
-  const from = displayed;
-  if (previous && previous.frame) cancelAnimationFrame(previous.frame);
-
-  if (Math.abs(next - from) < 0.001 ||
-      (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches)) {
-    el.textContent = formatter(next);
-    el.dataset.balanceValue = String(next);
-    el.classList.remove("balance-counting", "balance-down");
-    balanceAnimationStates.set(el, { current: next, target: next, frame: 0 });
-    return;
-  }
-
-  const delta = Math.abs(next - from);
-  const duration = Math.min(2600, Math.max(850, 650 + Math.log10(delta + 1) * 150));
-  const state = { current: from, target: next, frame: 0 };
-  const startedAt = performance.now();
-
-  balanceAnimationStates.set(el, state);
-  el.classList.add("balance-counting");
-  el.classList.toggle("balance-down", next < from);
-
-  function tick(now) {
-    if (balanceAnimationStates.get(el) !== state) return;
-
-    const progress = Math.min(1, (now - startedAt) / duration);
-    const eased = 1 - Math.pow(1 - progress, 3);
-    const value = progress >= 1 ? next : from + (next - from) * eased;
-
-    state.current = value;
-    el.textContent = formatter(value);
-
-    if (progress < 1) {
-      state.frame = requestAnimationFrame(tick);
-    } else {
-      el.textContent = formatter(next);
-      state.current = next;
-      state.frame = 0;
-      el.dataset.balanceValue = String(next);
-      el.classList.remove("balance-counting", "balance-down");
-    }
-  }
-
   state.frame = requestAnimationFrame(tick);
 }
 
