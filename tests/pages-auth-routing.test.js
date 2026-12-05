@@ -54,8 +54,10 @@ test("API requests go to Vercel and login stores a bearer session token", async 
 
 test("Vercel API handler exposes the existing server without starting local billing timers", () => {
   const server = read("server.js");
-  const api = read("api/[...path].js");
+  const api = read("api/handler.js");
   assert.match(api, /handleRequest/);
+  assert.match(api, /__atlas_path/);
+  assert.match(api, /req\\.url =/);
   assert.match(server, /export async function handleRequest/);
   assert.match(server, /Access-Control-Allow-Origin/);
   assert.match(server, /sessionToken: token/);
