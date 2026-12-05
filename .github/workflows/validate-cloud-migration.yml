@@ -1,0 +1,57 @@
+name: Validate Atlas cloud migration
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "server.js"
+      - "api/**"
+      - "cloudflare/**"
+      - "database/migrations/**"
+      - "atlas-config.js"
+      - "index.html"
+      - "bank.html"
+      - "login.html"
+      - "tests/**"
+      - "package.json"
+      - "package-lock.json"
+      - "vercel.json"
+      - ".github/workflows/validate-cloud-migration.yml"
+  push:
+    branches:
+      - cloud-migration/atlas-cloud-stack
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Check JavaScript syntax
+        run: |
+          node --check server.js
+          node --check "api/[...path].js"
+          node --check atlas-config.js
+          node --check cloudflare/worker.js
+
+      - name: Validate JSON configuration
+        run: |
+          node -e "JSON.parse(require('fs').readFileSync('package.json', 'utf8'))"
+          node -e "JSON.parse(require('fs').readFileSync('vercel.json', 'utf8'))"
+          node -e "JSON.parse(require('fs').readFileSync('cloudflare/wrangler.jsonc', 'utf8'))"
+
+      - name: Run Atlas migration checks
+        run: npm test
