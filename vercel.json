@@ -3,5 +3,11 @@
     "api/[...path].js": {
       "includeFiles": "database/migrations/**/*.sql"
     }
-  }
+  },
+  "rewrites": [
+    {
+      "source": "/",
+      "destination": "/api/status"
+    }
+  ]
 }
