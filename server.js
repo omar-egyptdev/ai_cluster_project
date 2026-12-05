@@ -263,7 +263,7 @@ async function ensureSchema() {
     );
   `);
 
-  -- Add new VM fields without deleting legacy VM rows or tables.
+  // Add new VM fields without deleting legacy VM rows or tables.
   await pool.query(`
     ALTER TABLE vms
       ADD COLUMN IF NOT EXISTS cpu_model TEXT NOT NULL DEFAULT 'Custom CPU',
@@ -1063,7 +1063,7 @@ async function handleApi(req, res, url) {
 }
 
 /* ---------- server ---------- */
-const server = http.createServer(async (req, res) => {
+async function requestHandler(req, res) {
   const url = new URL(req.url, `http://${req.headers.host}`);
 
   /* ---------- auth routes ---------- */
@@ -1132,7 +1132,7 @@ const server = http.createServer(async (req, res) => {
     return res.end();
   }
   return sendFileCached(req, res, path.join(__dirname, "index.html"), "text/html; charset=utf-8");
-});
+}
 
 async function purgeExpiredSessions() {
   try {
@@ -1142,32 +1142,82 @@ async function purgeExpiredSessions() {
   }
 }
 
-server.listen(PORT, HOST, async () => {
-  console.log("");
-  console.log("========================================");
-  console.log("   Atlas Cluster Control");
-  console.log("========================================");
-  console.log(`   Server: http://localhost:${PORT}`);
-  console.log(`   Network: http://0.0.0.0:${PORT}`);
-  console.log("========================================");
+let initializationPromise = null;
+let localIntervalsStarted = false;
+
+async function ensureInitialized() {
+  if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not configured");
+  if (!initializationPromise) {
+    initializationPromise = (async () => {
+      await ensureSchema();
+      await seedIfEmpty();
+      await purgeExpiredSessions();
+      await pollBankBalanceChanges();
+    })();
+  }
   try {
-    await ensureSchema();
-    await seedIfEmpty();
-    await purgeExpiredSessions();
-    await pollBankBalanceChanges();
-    const { rows: accountRows } = await pool.query(
-      "SELECT username FROM users ORDER BY username ASC"
-    );
-    await runBillingTick();
+    await initializationPromise;
+  } catch (error) {
+    initializationPromise = null;
+    throw error;
+  }
+}
+
+export async function handleRequest(req, res) {
+  const origin = req.headers?.origin;
+  const allowedOrigin = process.env.ATLAS_FRONTEND_ORIGIN;
+  if (origin && allowedOrigin && origin === allowedOrigin) {
+    res.setHeader("Access-Control-Allow-Origin", allowedOrigin);
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    res.setHeader("Access-Control-Max-Age", "86400");
+    res.setHeader("Vary", "Origin");
+  }
+
+  if (req.method === "OPTIONS") {
+    res.writeHead(!origin || origin === allowedOrigin ? 204 : 403);
+    return res.end();
+  }
+
+  try {
+    await ensureInitialized();
+    return await requestHandler(req, res);
+  } catch (error) {
+    console.error("Atlas request failed:", error.message);
+    if (!res.headersSent) return sendJson(res, 503, { error: "Atlas backend is unavailable" });
+    if (!res.writableEnded) res.end();
+  }
+}
+
+async function startLocalServer() {
+  await ensureInitialized();
+  await runBillingTick();
+
+  if (!localIntervalsStarted) {
+    localIntervalsStarted = true;
     setInterval(runBillingTick, 1000);
     setInterval(pollBankBalanceChanges, 1500);
     setInterval(purgeExpiredSessions, 60 * 60 * 1000);
-    console.log("   Database: connected & ready");
-    console.log(`   Accounts: ${accountRows.map((row) => row.username).join(", ")}`);
-    console.log(`   Boot: ${new Date(BOOT_TIME).toISOString()}`);
-    console.log("   Caching: ETag + prefetch hints enabled");
-  } catch (e) {
-    console.error("   Database init failed:", e.message);
   }
-  console.log("");
-});
+
+  const server = http.createServer(handleRequest);
+  server.listen(PORT, HOST, () => {
+    console.log("");
+    console.log("========================================");
+    console.log("   Atlas Cluster Control");
+    console.log("========================================");
+    console.log("   Server: http://localhost:" + PORT);
+    console.log("   Network: http://0.0.0.0:" + PORT);
+    console.log("========================================");
+    console.log("   Database: connected & ready");
+    console.log("   Cloud mode: local Node.js server");
+    console.log("");
+  });
+}
+
+if (!process.env.VERCEL && process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  startLocalServer().catch((error) => {
+    console.error("Atlas startup failed:", error.message);
+    process.exitCode = 1;
+  });
+}
