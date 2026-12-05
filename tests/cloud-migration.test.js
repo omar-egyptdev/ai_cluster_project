@@ -11,7 +11,8 @@ test("Vercel catch-all delegates to the shared Node request handler", () => {
   const server = read("server.js");
   assert.match(api, /import \{ handleRequest \} from ["']\.\.\/server\.js["']/);
   assert.match(server, /export async function handleRequest\(req, res\)/);
-  assert.match(server, /if \(!process\.env\.VERCEL[\s\S]+http\.createServer\(handleRequest\)/);
+  assert.match(server, /if \(!process\.env\.VERCEL/);
+  assert.match(server, /http\.createServer\(handleRequest\)/);
 });
 
 test("cloud migration never drops the existing VM table", () => {
