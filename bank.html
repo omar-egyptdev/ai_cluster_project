@@ -1274,6 +1274,60 @@ function formatMoney(value){
 const balanceAnimationStates = new WeakMap();
 const balanceStatusTimers = new WeakMap();
 
+let billingProjection = null;
+let billingProjectionTimer = null;
+
+function positiveAccountPoolCents(){
+  let total=0n;
+  for(const account of accounts){
+    try{const cents=moneyToCents(account.balance);if(cents>0n)total+=cents;}catch(e){}
+  }
+  return total;
+}
+function projectedMoney(value){
+  const base=moneyToCents(value);
+  const projection=billingProjection;
+  if(!projection || base<=0n || projection.rateCents<=0n || projection.poolCents<=0n)return moneyCentsToText(base);
+  const elapsed=BigInt(Math.max(0,Math.floor((Date.now()-projection.startedAt)/1000)));
+  if(elapsed===0n)return moneyCentsToText(base);
+  const debit=(projection.rateCents*elapsed*base)/projection.poolCents;
+  return moneyCentsToText(base>debit?base-debit:0n);
+}
+function projectedSystemTotal(values){
+  let total=0n;
+  for(const value of values){try{total+=moneyToCents(value);}catch(e){}}
+  const projection=billingProjection;
+  if(projection && projection.rateCents>0n){
+    const elapsed=BigInt(Math.max(0,Math.floor((Date.now()-projection.startedAt)/1000)));
+    const debit=projection.rateCents*elapsed;
+    total=total>debit?total-debit:0n;
+  }
+  return moneyCentsToText(total);
+}
+function setBillingProjection(data){
+  if(data && typeof data.powered==="boolean")fleetPowered=data.powered;
+  if(!data || data.powered===false || !fleetPowered){
+    billingProjection=null;
+    if(billingProjectionTimer){clearInterval(billingProjectionTimer);billingProjectionTimer=null;}
+    renderHero();renderBadge();
+    return;
+  }
+  try{
+    const rateCents=moneyToCents(data.chargePerSecond ?? "0");
+    const poolCents=positiveAccountPoolCents();
+    billingProjection=rateCents>0n && poolCents>0n
+      ? {rateCents,poolCents,startedAt:Date.now()}
+      : null;
+  }catch(e){billingProjection=null;}
+  if(billingProjection && !billingProjectionTimer){
+    billingProjectionTimer=setInterval(()=>{renderHero();renderBadge();},1000);
+  }else if(!billingProjection && billingProjectionTimer){
+    clearInterval(billingProjectionTimer);billingProjectionTimer=null;
+  }
+  renderHero();renderBadge();
+}
+
+
 function setBalanceUpdateStatus(el, from, to, completed){
   let statusId = null;
   if(el.id === "hero-balance") statusId = "hero-balance-status";
@@ -1393,6 +1447,7 @@ async function loadBank(){
     me = data.me;
     accounts = data.accounts || [];
     transactions = data.transactions || [];
+    setBillingProjection(data.billing);
     setStatus("Connected", false);
   }catch(e){
     if(requestId !== bankLoadSequence) return;
@@ -1439,8 +1494,9 @@ function renderHero(){
   }
   document.getElementById("hero-username").textContent = me.username;
   document.getElementById("hero-sub").textContent = "Signed in · " + (me.id ? "Account #" + me.id : "");
-  animateBalanceValue(document.getElementById("hero-balance"), me.balance, formatMoney);
-  animateBalanceValue(document.getElementById("hero-exact"), me.balance, value => "Exact: " + formatMoneyExact(value));
+  const displayBalance=projectedMoney(me.balance);
+  animateBalanceValue(document.getElementById("hero-balance"), displayBalance, formatMoney);
+  animateBalanceValue(document.getElementById("hero-exact"), displayBalance, value => "Exact: " + formatMoneyExact(value));
   document.getElementById("qs-id").textContent = "#" + me.id;
 
   let received = 0, sent = 0;
@@ -1454,13 +1510,13 @@ function renderHero(){
   document.getElementById("qs-received").textContent = formatMoney(received);
   document.getElementById("qs-sent").textContent = formatMoney(sent);
 
-  const total = sumMoneyValues(accounts.map(a=>a.balance));
+  const total = projectedSystemTotal(accounts.map(a=>a.balance));
   document.getElementById("qs-system").textContent = formatMoney(total);
 }
 
 function renderBadge(){
   const el = document.getElementById("badge-balance");
-  if(el && me) animateBalanceValue(el, me.balance, formatMoney);
+  if(el && me) animateBalanceValue(el, projectedMoney(me.balance), formatMoney);
 }
 
 function renderRecipientOptions(){
@@ -1495,8 +1551,8 @@ function renderAccounts(){
             ${isMe ? '<span class="acc-badge">you</span>' : ''}
           </div>
         </td>
-        <td style="text-align:right"><span class="bal-compact">${formatMoney(a.balance)}</span></td>
-        <td style="text-align:right"><span class="bal-exact">${formatMoneyExact(a.balance)}</span></td>
+        <td style="text-align:right"><span class="bal-compact">${formatMoney(projectedMoney(a.balance))}</span></td>
+        <td style="text-align:right"><span class="bal-exact">${formatMoneyExact(projectedMoney(a.balance))}</span></td>
         <td style="text-align:right">
           ${isMe ? '<span style="color:var(--text-faint);font-size:var(--fs-xs)">—</span>'
                  : `<button class="ghost rowsend" onclick="prefillTransfer('${escapeAttr(a.username)}')">Send</button>`}
@@ -1718,12 +1774,23 @@ function connectSSE(){
           renderBadge();
           return;
         }
+        if(data.type==="balances" && Array.isArray(data.balances)){
+          for(const item of data.balances){
+            const account=accounts.find(existing=>String(existing.id)===String(item.id));
+            if(account)account.balance=String(item.balance);
+          }
+          const own=data.balances.find(item=>me && String(item.id)===String(me.id));
+          if(own)me.balance=String(own.balance);
+          renderHero();renderAccounts();renderBadge();renderRecipientOptions();
+          return;
+        }
       }catch(e){}
       loadBank();
     });
     es.addEventListener("billing", (ev) => {
       try{
         const data=JSON.parse(ev.data || "{}");
+        setBillingProjection(data);
         if(data.systemBalance != null){
           const totalEl=document.getElementById("qs-system");
           if(totalEl) totalEl.textContent=formatMoney(data.systemBalance);
