@@ -124,6 +124,7 @@ test("dashboard and bank interpolate balances locally without polling Neon", () 
     assert.match(html, /setBillingProjection\(data\)/);
     assert.match(html, /setInterval\(/);
   }
+  assert.match(read("bank.html"), /let fleetPowered = true/);
   const worker = read("cloudflare/worker.js");
   assert.doesNotMatch(worker, /@neondatabase\/serverless|DATABASE_URL/);
 });
