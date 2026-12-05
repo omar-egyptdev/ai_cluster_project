@@ -87,5 +87,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          response="$(curl --connect-timeout 10 --max-time 20 -fsS "https://atlas-cloud-worker.omar-refat7815.workers.dev/health")"
-          echo "$response" | grep -F '"service":"atlas-cloud-worker"'
+          code="$(curl --connect-timeout 10 --max-time 20 -sS -o /tmp/atlas-worker-health.txt -w '%{http_code}' "https://atlas-cloud-worker.omar-refat7815.workers.dev/health" || true)"
+          body="$(cat /tmp/atlas-worker-health.txt 2>/dev/null || true)"
+          echo "Cloudflare Worker /health returned HTTP $code"
+          echo "$body"
+          test "$code" = "200"
+          echo "$body" | grep -F '"service":"atlas-cloud-worker"'
