@@ -243,15 +243,6 @@ async function ensureSchema() {
     );
   `);
 
-  const { rows: cols } = await pool.query(`
-    SELECT column_name FROM information_schema.columns
-    WHERE table_name = 'vms'
-  `);
-  if (cols.length && cols.some(c => c.column_name === "vcpu")) {
-    console.log("Migrating vms table: dropping old vcpu schema (Option A)…");
-    await pool.query("DROP TABLE IF EXISTS vms CASCADE");
-  }
-
   await pool.query(`
     CREATE TABLE IF NOT EXISTS vms (
       id TEXT PRIMARY KEY,
@@ -272,6 +263,22 @@ async function ensureSchema() {
     );
   `);
 
+  -- Add new VM fields without deleting legacy VM rows or tables.
+  await pool.query(`
+    ALTER TABLE vms
+      ADD COLUMN IF NOT EXISTS cpu_model TEXT NOT NULL DEFAULT 'Custom CPU',
+      ADD COLUMN IF NOT EXISTS cpu_count INTEGER NOT NULL DEFAULT 1,
+      ADD COLUMN IF NOT EXISTS ram_unit TEXT NOT NULL DEFAULT 'GB',
+      ADD COLUMN IF NOT EXISTS storage JSONB NOT NULL DEFAULT '{}'::jsonb,
+      ADD COLUMN IF NOT EXISTS description TEXT,
+      ADD COLUMN IF NOT EXISTS running BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS uptime INTEGER DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS load INTEGER DEFAULT 15,
+      ADD COLUMN IF NOT EXISTS ram_use INTEGER DEFAULT 25,
+      ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW(),
+      ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()
+  `);
+
   await pool.query(`
     CREATE TABLE IF NOT EXISTS nas_servers (
       id TEXT PRIMARY KEY,
@@ -287,6 +294,55 @@ async function ensureSchema() {
       updated_at TIMESTAMPTZ DEFAULT NOW()
     );
   `);
+  await applyMigrations();
+}
+
+async function applyMigrations() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS atlas_schema_migrations (
+      name TEXT PRIMARY KEY,
+      applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+
+  const directory = path.join(__dirname, "database", "migrations");
+  if (!fs.existsSync(directory)) return;
+
+  const migrations = fs.readdirSync(directory)
+    .filter((name) => name.endsWith(".sql"))
+    .sort();
+
+  for (const name of migrations) {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('atlas_schema_migrations'))");
+      const existing = await client.query(
+        "SELECT 1 FROM atlas_schema_migrations WHERE name = $1",
+        [name]
+      );
+      if (!existing.rowCount) {
+        const sql = fs.readFileSync(path.join(directory, name), "utf8");
+        await client.query(sql);
+        await client.query("INSERT INTO atlas_schema_migrations (name) VALUES ($1)", [name]);
+      }
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+}
+
+async function getFleetPowered() {
+  const { rows } = await pool.query(
+    "SELECT fleet_powered FROM atlas_runtime_state WHERE id = 1"
+  );
+  if (!rows.length) return fleetPowered;
+  fleetPowered = rows[0].fleet_powered !== false;
+  return fleetPowered;
 }
 
 async function seedIfEmpty() {
