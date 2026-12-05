@@ -117,7 +117,7 @@ async function runBillingTick() {
         [charge]
       );
 
-      if (!totals[0].sufficient || Number(totals[0].total_balance) <= 0) {
+      if (!totals[0].sufficient) {
         await client.query("ROLLBACK");
         if (fleetPowered) {
           fleetPowered = false;
