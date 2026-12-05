@@ -1,0 +1,64 @@
+name: Deploy Atlas frontend to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: atlas-pages
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    if: github.ref == 'refs/heads/main'
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Assemble frontend-only artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p _site
+          cp index.html bank.html login.html atlas-config.js _site/
+          cp index.html _site/404.html
+          touch _site/.nojekyll
+          test -s _site/index.html
+          test -s _site/atlas-config.js
+          test ! -e _site/server.js
+          test ! -e _site/package.json
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Verify published Atlas homepage
+        shell: bash
+        env:
+          PAGES_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          set -euo pipefail
+          test -n "$PAGES_URL"
+          code="$(curl --connect-timeout 10 --max-time 30 -sS -o /tmp/atlas-pages-home.html -w '%{http_code}' "$PAGES_URL" || true)"
+          echo "GitHub Pages homepage returned HTTP $code"
+          test "$code" = "200"
+          grep -F '<title>Atlas Cluster Control</title>' /tmp/atlas-pages-home.html
+          grep -F 'atlas-config.js' /tmp/atlas-pages-home.html
