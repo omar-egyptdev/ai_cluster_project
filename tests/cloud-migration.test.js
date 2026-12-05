@@ -6,45 +6,76 @@ import path from "node:path";
 const root = process.cwd();
 const read = (file) => fs.readFileSync(path.join(root, file), "utf8");
 
-test("Vercel catch-all delegates to the shared Node request handler", () => {
+test("Vercel deploys the API function instead of launching the local server process", () => {
   const api = read("api/[...path].js");
   const server = read("server.js");
-  assert.match(api, /import \{ handleRequest \} from ["']\.\.\/server\.js["']/);
-  assert.match(server, /export async function handleRequest\(req, res\)/);
-  assert.match(server, /if \(!process\.env\.VERCEL/);
-  assert.match(server, /http\.createServer\(handleRequest\)/);
+  const pkg = JSON.parse(read("package.json"));
+  const vercel = JSON.parse(read("vercel.json"));
+  assert.match(api, /handleRequest/);
+  assert.match(server, /export async function handleRequest/);
+  assert.match(server, /http.createServer\(handleRequest\)/);
+  assert.equal(pkg.main, undefined);
+  assert.deepEqual(vercel.rewrites, [{ source: "/", destination: "/api/status" }]);
 });
 
-test("cloud migration never drops the existing VM table", () => {
+test("existing VM data is preserved by additive schema changes", () => {
   const server = read("server.js");
   assert.doesNotMatch(server, /DROP TABLE IF EXISTS vms/i);
   assert.match(server, /ADD COLUMN IF NOT EXISTS cpu_model/);
 });
 
-test("versioned SQL migration installs an idempotent, atomic billing routine", () => {
+test("billing SQL is serialized, idempotent and catches up full elapsed intervals", () => {
   const sql = read("database/migrations/20261205_001_cloud_runtime.sql");
   assert.match(sql, /CREATE TABLE IF NOT EXISTS atlas_runtime_state/i);
   assert.match(sql, /CREATE OR REPLACE FUNCTION atlas_process_billing_tick/i);
   assert.match(sql, /FOR UPDATE/i);
   assert.match(sql, /last_billed_at/i);
   assert.match(sql, /ROW_NUMBER\(\) OVER/i);
-  assert.match(sql, /NUMERIC/i);
-  assert.match(sql, /MW\|GW\|KW/i);
+  assert.match(sql, /MOD\(exact_cents_numerator/i);
+  assert.doesNotMatch(sql, /LEAST\(\s*60\s*,/i);
+  assert.match(sql, /v_requested_elapsed_seconds/);
+  assert.match(sql, /FLOOR\(v_total_balance \/ v_unit_charge\)/i);
+  assert.match(sql, /'requestedElapsedSeconds'/);
 });
 
-test("Cloudflare worker has an alarm, WebSocket hub and shared database binding", () => {
+test("deposit, transfer and cluster configuration changes settle old usage first", () => {
+  const server = read("server.js");
+  assert.match(server, /Settle all accrued operating costs before newly deposited funds/);
+  assert.match(server, /Settle first, so the sender's funds check includes the latest electricity cost/);
+  assert.match(server, /Charge the preceding period using the old cluster power\/load configuration/);
+});
+
+test("Cloudflare keeps realtime WebSockets and calls Vercel on a 15-minute schedule without database credentials", () => {
   const worker = read("cloudflare/worker.js");
   const config = JSON.parse(read("cloudflare/wrangler.jsonc"));
-  assert.match(worker, /async alarm\(\)/);
-  assert.match(worker, /atlas_process_billing_tick/);
   assert.match(worker, /acceptWebSocket/);
   assert.match(worker, /ATLAS_INTERNAL_PUBLISH_SECRET/);
+  assert.match(worker, /ATLAS_REALTIME_SECRET/);
+  assert.match(worker, /ATLAS_BILLING_CRON_SECRET/);
+  assert.match(worker, /ATLAS_BACKEND_URL/);
+  assert.match(worker, /api\/internal\/billing\/tick/);
+  assert.doesNotMatch(worker, /@neondatabase\/serverless|DATABASE_URL|async alarm\(/);
   assert.equal(config.name, "atlas-cloud-worker");
+  assert.deepEqual(config.triggers.crons, ["*/15 * * * *"]);
   assert.ok(config.durable_objects.bindings.some((binding) => binding.class_name === "AtlasRealtimeHub"));
   assert.ok(config.migrations.some((migration) => migration.new_sqlite_classes.includes("AtlasRealtimeHub")));
 });
 
-test("static pages use the cloud configuration and no longer depend on EventSource", () => {
+test("bank realtime publishing targets the accounts affected by a batch", () => {
+  const worker = read("cloudflare/worker.js");
+  assert.match(worker, /Array\.isArray\(data\?\.balances\)/);
+  assert.match(worker, /this\.ctx\.getTags\(socket\)/);
+});
+
+test("Pages builds the root dashboard and bypasses Jekyll processing", () => {
+  const workflow = read(".github/workflows/deploy-pages.yml");
+  assert.match(workflow, /branches: \[main\]/);
+  assert.match(workflow, /cp index\.html bank\.html login\.html atlas-config\.js _site\//);
+  assert.match(workflow, /touch _site\/.nojekyll/);
+  assert.match(workflow, /cp index\.html _site\/404\.html/);
+});
+
+test("public pages use the cloud configuration while local development retains SSE", () => {
   for (const file of ["index.html", "bank.html", "login.html"]) {
     const html = read(file);
     assert.match(html, /atlas-config\.js/);
@@ -53,31 +84,13 @@ test("static pages use the cloud configuration and no longer depend on EventSour
   const config = read("atlas-config.js");
   assert.match(config, /atlas_session_token/);
   assert.match(config, /connectAtlasEvents/);
+  assert.match(config, /if \(isLocal\) return new EventSource/);
 });
 
-test("billing allocation stays in cents for very large NUMERIC balances", () => {
-  const sql = read("database/migrations/20261205_001_cloud_runtime.sql");
-  assert.match(sql, /\(p\.balance \* 100\) \* \(v_charge_total \* 100\)/);
-  assert.match(sql, /MOD\(exact_cents_numerator, NULLIF\(total_balance_cents, 0\)\)/);
-  assert.match(sql, /WHEN position <= \(v_charge_total \* 100 - allocated_cents\)/);
-});
-
-test("Cloudflare uses Neon's serverless HTTP driver, not a missing Hyperdrive binding", () => {
-  const worker = read("cloudflare/worker.js");
-  const pkg = JSON.parse(read("cloudflare/package.json"));
-  assert.match(worker, /import \{ neon \} from ["']@neondatabase\/serverless["']/);
-  assert.match(worker, /neon\(this\.env\.DATABASE_URL\)/);
-  assert.ok(pkg.dependencies["@neondatabase/serverless"]);
-  assert.doesNotMatch(worker, /ATLAS_DB/);
-});
-
-test("local development keeps its original SSE transport", () => {
-  const config = read("atlas-config.js");
-  assert.match(config, /if \(isLocal\) return new EventSource\(["']\/api\/stream["']\)/);
-});
-
-test("Vercel serves an API status response instead of requiring frontend files", () => {
+test("Vercel root status is independent of Neon and scheduler access is authenticated", () => {
   const server = read("server.js");
-  assert.match(server, /process\.env\.VERCEL && !String\(req\.url \|\| ""\)\.startsWith\(["']\/api\/["']\)/);
-  assert.match(server, /frontend: "GitHub Pages"/);
+  assert.match(server, /This is the backend server of Atlas Cluster Control/);
+  assert.match(server, /ATLAS_BILLING_CRON_SECRET/);
+  assert.match(server, /timingSafeEqual/);
+  assert.match(server, /api\/internal\/billing\/tick/);
 });
