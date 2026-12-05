@@ -1578,12 +1578,31 @@ function connectSSE(){
     es.addEventListener("clusters",(ev)=>{ applyServerChange("clusters",JSON.parse(ev.data)); });
     es.addEventListener("vms",(ev)=>{ applyServerChange("vms",JSON.parse(ev.data)); });
     es.addEventListener("nas",(ev)=>{ applyServerChange("nas",JSON.parse(ev.data)); });
-    es.addEventListener("bank",()=>{ loadBankFromServer(); });
+    es.addEventListener("bank",(ev)=>{
+      try{
+        const data=JSON.parse(ev.data || "{}");
+        if(data.type==="balance" && data.user && currentUser &&
+           String(data.user.id)===String(currentUser.id)){
+          currentUser.balance=String(data.user.balance);
+          renderBalance();
+          return;
+        }
+        if(data.type==="balances" && Array.isArray(data.balances) && currentUser){
+          const own=data.balances.find(item=>String(item.id)===String(currentUser.id));
+          if(own){ currentUser.balance=String(own.balance); renderBalance(); return; }
+        }
+      }catch(e){}
+      loadBankFromServer();
+    });
     es.addEventListener("billing",(ev)=>{
       try{
         const data=JSON.parse(ev.data);
         const changed=fleetPowered !== (data.powered !== false);
         fleetPowered=data.powered !== false;
+        if(data.systemBalance != null){
+          const totalEl=document.getElementById("bal-system");
+          if(totalEl) totalEl.textContent=formatMoney(data.systemBalance);
+        }
         setStatus(fleetPowered ? "All systems operational" : "Power suspended — insufficient balance", !fleetPowered);
         if(changed) toast(fleetPowered ? "Fleet power restored" : "Fleet stopped: insufficient balance");
         renderPower(); renderHome();
