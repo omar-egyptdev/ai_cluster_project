@@ -129,8 +129,8 @@ async function runBillingTick() {
       // Split the bill in proportion to each account's balance. PostgreSQL
       // NUMERIC performs the calculations, avoiding JavaScript Number
       // precision loss for the project's very large account balances.
-      // Any cent-rounding remainder is assigned to the largest account so
-      // the total debited amount exactly matches the rounded bill.
+      // Largest-remainder cent allocation makes the debits add up exactly
+      // to the rounded bill without overdrawing small accounts.
       await client.query(
         `WITH positive_accounts AS (
            SELECT id, balance
@@ -141,29 +141,40 @@ async function runBillingTick() {
            SELECT SUM(balance) AS amount
            FROM positive_accounts
          ),
-         rounded_shares AS (
+         raw_shares AS (
            SELECT
              p.id,
              p.balance,
-             ROUND(ROUND($1::numeric, 2) * p.balance / NULLIF(t.amount, 0), 2) AS share
+             ROUND($1::numeric, 2) * p.balance / NULLIF(t.amount, 0) AS raw_share
            FROM positive_accounts p
            CROSS JOIN total t
+         ),
+         base_shares AS (
+           SELECT
+             id,
+             balance,
+             TRUNC(raw_share, 2) AS base_debit,
+             raw_share - TRUNC(raw_share, 2) AS fractional_cent
+           FROM raw_shares
          ),
          ranked_shares AS (
            SELECT
              id,
-             share,
-             ROW_NUMBER() OVER (ORDER BY balance DESC, id ASC) AS position,
-             SUM(share) OVER () AS allocated
-           FROM rounded_shares
+             base_debit,
+             fractional_cent,
+             ROW_NUMBER() OVER (
+               ORDER BY fractional_cent DESC, balance DESC, id ASC
+             ) AS position,
+             SUM(base_debit) OVER () AS allocated
+           FROM base_shares
          ),
          final_shares AS (
            SELECT
              id,
-             CASE
-               WHEN position = 1
-                 THEN share + (ROUND($1::numeric, 2) - allocated)
-               ELSE share
+             base_debit + CASE
+               WHEN position <= ((ROUND($1::numeric, 2) - allocated) * 100)
+                 THEN 0.01::numeric
+               ELSE 0::numeric
              END AS debit
            FROM ranked_shares
          )
@@ -174,7 +185,6 @@ async function runBillingTick() {
            AND f.debit > 0`,
         [charge]
       );
-
       await client.query("COMMIT");
       if (!fleetPowered) fleetPowered = true;
       sseBroadcast("bank", { type: "balances_updated", source: "billing" });
