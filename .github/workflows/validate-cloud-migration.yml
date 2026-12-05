@@ -61,23 +61,27 @@ jobs:
         run: |
           set -euo pipefail
           BASE="https://atlas-cluster-control-git-cloud-migratio-6ee036-omar782projects.vercel.app"
-          for route in "/" "/api/status"; do
-            body=""
-            code="000"
-            for attempt in $(seq 1 12); do
-              code="$(curl --connect-timeout 10 --max-time 20 -sS -o /tmp/atlas-vercel-response.txt -w '%{http_code}' "$BASE$route" || true)"
-              body="$(cat /tmp/atlas-vercel-response.txt 2>/dev/null || true)"
-              if [ "$code" = "200" ]; then break; fi
-              echo "Vercel route $route returned HTTP $code (attempt $attempt/12)."
-              sleep 5
-            done
-            echo "Vercel route $route returned HTTP $code"
-            printf '%s\n' "$body" | head -c 1000
-            echo
-            test "$code" = "200"
-            echo "$body" | grep -F '"status":"online"'
-            echo "$body" | grep -F 'This is the backend server of Atlas Cluster Control.'
+
+          root_code="$(curl --connect-timeout 10 --max-time 20 -sS -o /tmp/atlas-vercel-root.txt -w '%{http_code}' "$BASE/" || true)"
+          root_body="$(cat /tmp/atlas-vercel-root.txt 2>/dev/null || true)"
+          echo "Vercel root returned HTTP $root_code"
+          test "$root_code" = "200"
+          echo "$root_body" | grep -F '<title>Atlas Cluster Control</title>'
+
+          api_body=""
+          api_code="000"
+          for attempt in $(seq 1 12); do
+            api_code="$(curl --connect-timeout 10 --max-time 20 -sS -o /tmp/atlas-vercel-api.txt -w '%{http_code}' "$BASE/api/status" || true)"
+            api_body="$(cat /tmp/atlas-vercel-api.txt 2>/dev/null || true)"
+            if [ "$api_code" = "200" ]; then break; fi
+            echo "Vercel API status returned HTTP $api_code (attempt $attempt/12)."
+            sleep 5
           done
+          echo "Vercel API status returned HTTP $api_code"
+          echo "$api_body"
+          test "$api_code" = "200"
+          echo "$api_body" | grep -F '"status":"online"'
+          echo "$api_body" | grep -F 'This is the backend server of Atlas Cluster Control.'
 
       - name: Smoke test deployed Cloudflare Worker
         shell: bash
