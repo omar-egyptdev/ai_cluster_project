@@ -7,9 +7,6 @@
     "dev": "wrangler dev",
     "test": "node --test"
   },
-  "dependencies": {
-    "@neondatabase/serverless": "^1.0.2"
-  },
   "devDependencies": {
     "wrangler": "^4.54.0"
   }
