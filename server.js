@@ -661,7 +661,7 @@ async function createSession(userId) {
 async function getSessionUser(req) {
   const cookies = parseCookies(req);
   const authorization = String(req.headers.authorization || "");
-  const bearer = authorization.match(/^Bearer\\s+(.+)$/i);
+  const bearer = authorization.match(/^Bearer\s+(.+)$/i);
   const token = bearer ? bearer[1] : cookies[SESSION_COOKIE];
   if (!token) return null;
   const { rows } = await pool.query(
@@ -683,7 +683,7 @@ async function getSessionUser(req) {
 async function deleteSession(req) {
   const cookies = parseCookies(req);
   const authorization = String(req.headers.authorization || "");
-  const bearer = authorization.match(/^Bearer\\s+(.+)$/i);
+  const bearer = authorization.match(/^Bearer\s+(.+)$/i);
   const token = bearer ? bearer[1] : cookies[SESSION_COOKIE];
   if (token) {
     await pool.query(`DELETE FROM sessions WHERE token = $1`, [token]);
