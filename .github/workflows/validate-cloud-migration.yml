@@ -20,6 +20,7 @@ on:
   push:
     branches:
       - cloud-migration/atlas-cloud-stack
+      - main
 
 permissions:
   contents: read
@@ -94,3 +95,31 @@ jobs:
           echo "$body"
           test "$code" = "200"
           echo "$body" | grep -F '"service":"atlas-cloud-worker"'
+
+      - name: Verify production Neon connection and migration
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="https://atlas-cluster-control.vercel.app"
+          code="000"
+          body=""
+          for attempt in $(seq 1 36); do
+            code="$(curl --connect-timeout 10 --max-time 20 -sS -o /tmp/atlas-production-health.txt -w '%{http_code}' "$BASE/api/health" || true)"
+            body="$(cat /tmp/atlas-production-health.txt 2>/dev/null || true)"
+            if [ "$code" = "200" ] && echo "$body" | grep -F '"db":"connected' >/dev/null; then
+              break
+            fi
+            echo "Production DB health returned HTTP $code (attempt $attempt/36)."
+            sleep 5
+          done
+          echo "Production DB health returned HTTP $code"
+          echo "$body"
+          test "$code" = "200"
+          echo "$body" | grep -F '"db":"connected'
+
+          auth_code="$(curl --connect-timeout 10 --max-time 20 -sS -o /tmp/atlas-production-auth.txt -w '%{http_code}' "$BASE/api/auth/me" || true)"
+          auth_body="$(cat /tmp/atlas-production-auth.txt 2>/dev/null || true)"
+          echo "Unauthenticated auth endpoint returned HTTP $auth_code (401 is expected)."
+          test "$auth_code" = "401"
+          echo "$auth_body" | grep -F 'not authenticated'
