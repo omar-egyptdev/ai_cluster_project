@@ -633,8 +633,10 @@ async function createSession(userId) {
 }
 
 async function getSessionUser(req) {
+  const authorization = String(req.headers?.authorization || "");
+  const bearerToken = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
   const cookies = parseCookies(req);
-  const token = cookies[SESSION_COOKIE];
+  const token = bearerToken || cookies[SESSION_COOKIE];
   if (!token) return null;
   const { rows } = await pool.query(
     `SELECT u.id, u.username, u.balance, s.expires_at
@@ -690,6 +692,7 @@ async function handleAuth(req, res, url) {
     });
     return sendJson(res, 200, {
       ok: true,
+      sessionToken: token,
       user: {
         id: rows[0].id,
         username: rows[0].username,
@@ -848,8 +851,25 @@ async function handleApi(req, res, url) {
   const id = parts[2] ? decodeURIComponent(parts[2]) : null;
   const method = req.method;
 
-  if (!fleetPowered && ["clusters", "vms", "nas"].includes(resource) && method !== "GET") {
+  const currentFleetPowered = await getFleetPowered();
+  if (!currentFleetPowered && ["clusters", "vms", "nas"].includes(resource) && method !== "GET") {
     return sendJson(res, 503, { error: "Fleet power is suspended until the balance is restored" });
+  }
+
+  if (resource === "realtime" && parts[2] === "ticket" && method === "GET") {
+    const user = await getSessionUser(req);
+    if (!user) return sendJson(res, 401, { error: "not authenticated" });
+    const secret = process.env.ATLAS_REALTIME_SECRET;
+    if (!secret) return sendJson(res, 503, { error: "realtime is not configured" });
+
+    const payload = {
+      uid: String(user.id),
+      exp: Math.floor(Date.now() / 1000) + 60,
+      nonce: crypto.randomBytes(12).toString("hex")
+    };
+    const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
+    const signature = crypto.createHmac("sha256", secret).update(encoded).digest("base64url");
+    return sendJson(res, 200, { ticket: encoded + "." + signature });
   }
 
   if (resource === "health" && method === "GET") {
@@ -874,7 +894,7 @@ async function handleApi(req, res, url) {
       nas: n.rows.map(mapNas),
       bootTime: BOOT_TIME,
       me: me,
-      fleetPowered
+      fleetPowered: await getFleetPowered()
     });
   }
 
