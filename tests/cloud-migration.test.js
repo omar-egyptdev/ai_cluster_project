@@ -16,10 +16,10 @@ test("Vercel deploys the API function instead of launching the local server proc
   assert.match(server, /http.createServer\(handleRequest\)/);
   assert.equal(pkg.main, undefined);
   assert.deepEqual(vercel.rewrites, [{ source: "/", destination: "/api/status" }]);
-  assert.match(read(".vercelignore"), /^index\\.html$/m);
-  assert.match(read(".vercelignore"), /^bank\\.html$/m);
-  assert.match(read(".vercelignore"), /^login\\.html$/m);
-  assert.match(read(".vercelignore"), /^atlas-config\\.js$/m);
+  const ignored = read(".vercelignore").split(/\\r?\\n/);
+  for (const file of ["index.html", "bank.html", "login.html", "atlas-config.js"]) {
+    assert.ok(ignored.includes(file), `Vercel must exclude ${file}`);
+  }
   assert.deepEqual(vercel.rewrites, [{ source: "/", destination: "/api/status" }]);
   assert.match(read(".vercelignore"), /^index\\.html$/m);
   assert.match(read(".vercelignore"), /^bank\\.html$/m);
