@@ -1,7 +1,4 @@
-import { neon } from "@neondatabase/serverless";
 const HUB_NAME = "atlas-primary";
-const ALARM_INTERVAL_MS = 1000;
-const FALLBACK_RETRY_MS = 5000;
 
 function json(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data), {
@@ -69,6 +66,13 @@ function getBankAudience(data) {
   if (data?.user?.id != null) return [String(data.user.id)];
   if (data?.from?.id != null || data?.to?.id != null) {
     return [data.from?.id, data.to?.id].filter((id) => id != null).map(String);
+  }
+  if (Array.isArray(data?.balances)) {
+    const ids = [...new Set(data.balances
+      .map((account) => account?.id)
+      .filter((id) => id != null)
+      .map(String))];
+    return ids.length ? ids : null;
   }
   return null;
 }
@@ -152,8 +156,30 @@ export default {
     return json({ error: "not found" }, 404);
   },
 
-  async scheduled(_event, env) {
-    await hubStub(env).fetch("https://atlas-hub/start", { method: "POST" });
+  async scheduled(event, env) {
+    const backendUrl = String(env.ATLAS_BACKEND_URL || "").replace(/\/+$/, "");
+    const secret = env.ATLAS_BILLING_CRON_SECRET;
+    if (!backendUrl || !secret) {
+      throw new Error("ATLAS_BACKEND_URL or ATLAS_BILLING_CRON_SECRET is not configured");
+    }
+
+    const response = await fetch(backendUrl + "/api/internal/billing/tick", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + secret
+      },
+      body: JSON.stringify({
+        cron: event.cron || "*/15 * * * *",
+        scheduledTime: event.scheduledTime || Date.now()
+      })
+    });
+
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      throw new Error("Atlas billing endpoint returned " + response.status +
+        (detail ? ": " + detail.slice(0, 300) : ""));
+    }
   }
 };
 
@@ -165,14 +191,6 @@ export class AtlasRealtimeHub {
 
   async fetch(request) {
     const url = new URL(request.url);
-
-    if (url.pathname === "/start" && request.method === "POST") {
-      const currentAlarm = await this.ctx.storage.getAlarm();
-      if (currentAlarm === null) {
-        await this.ctx.storage.setAlarm(Date.now() + ALARM_INTERVAL_MS);
-      }
-      return json({ ok: true, scheduled: true });
-    }
 
     if (url.pathname === "/connect" && request.method === "GET") {
       const userId = request.headers.get("X-Atlas-User-Id");
@@ -202,54 +220,6 @@ export class AtlasRealtimeHub {
     }
 
     return json({ error: "not found" }, 404);
-  }
-
-  async alarm() {
-    try {
-      if (!this.env.DATABASE_URL) throw new Error("DATABASE_URL secret is not configured");
-      const sql = neon(this.env.DATABASE_URL);
-      const rows = await sql`SELECT atlas_process_billing_tick() AS result`;
-      let result = rows[0]?.result;
-
-      if (typeof result === "string") result = JSON.parse(result);
-      if (!result || typeof result.powered !== "boolean") {
-        throw new Error("Billing routine returned an invalid result");
-      }
-
-      if (result.balanceChanged) {
-        this.broadcast("bank", {
-          type: "balances_updated",
-          source: "database",
-          balanceHash: result.balanceHash
-        });
-      }
-
-      for (const account of result.affectedBalances || []) {
-        if (account?.id == null) continue;
-        this.broadcast("bank", {
-          type: "balance",
-          user: { id: account.id, balance: String(account.balance) },
-          source: "billing"
-        }, [String(account.id)]);
-      }
-
-      if (result.processed) {
-        this.broadcast("billing", {
-          powered: result.powered,
-          totalKW: result.totalKW,
-          chargePerSecond: result.chargePerSecond,
-          chargeTotal: result.chargeTotal,
-          systemBalance: result.systemBalance,
-          elapsedSeconds: result.elapsedSeconds
-        });
-      }
-    } catch (error) {
-      console.error("Atlas billing alarm failed:", error?.message || String(error));
-      await this.ctx.storage.setAlarm(Date.now() + FALLBACK_RETRY_MS);
-      return;
-    }
-
-    await this.ctx.storage.setAlarm(Date.now() + ALARM_INTERVAL_MS);
   }
 
   broadcast(event, data, audienceUserIds = null) {
