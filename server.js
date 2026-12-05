@@ -102,6 +102,7 @@ async function runBillingTick() {
       }
       await client.query("COMMIT");
       if (!fleetPowered) fleetPowered = true;
+      sseBroadcast("bank", { type: "balances_updated", source: "billing" });
       sseBroadcast("billing", { powered: true, totalKW, chargePerSecond: charge });
     } catch (e) {
       await client.query("ROLLBACK");
