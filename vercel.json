@@ -1,0 +1,7 @@
+{
+  "functions": {
+    "api/[...path].js": {
+      "includeFiles": "database/migrations/**/*.sql"
+    }
+  }
+}
