@@ -4,13 +4,10 @@
       "includeFiles": "database/migrations/**/*.sql"
     }
   },
-  "routes": [
+  "rewrites": [
     {
-      "src": "^/$",
-      "methods": [
-        "GET"
-      ],
-      "dest": "/api/status"
+      "source": "/",
+      "destination": "/api/status"
     }
   ]
 }
