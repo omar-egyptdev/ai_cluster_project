@@ -57,7 +57,7 @@ test("Vercel API handler exposes the existing server without starting local bill
   const api = read("api/handler.js");
   assert.match(api, /handleRequest/);
   assert.match(api, /__atlas_path/);
-  assert.match(api, /req\\.url =/);
+  assert.ok(api.includes("req.url ="));
   assert.match(server, /export async function handleRequest/);
   assert.match(server, /Access-Control-Allow-Origin/);
   assert.match(server, /sessionToken: token/);
