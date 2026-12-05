@@ -1,14 +1,17 @@
 {
   "functions": {
-    "api/[...path].js": {
+    "api/handler.js": {
       "maxDuration": 30
     }
   },
-  "redirects": [
+  "rewrites": [
     {
       "source": "/",
-      "destination": "/api/status",
-      "permanent": false
+      "destination": "/api/handler?__atlas_path=status"
+    },
+    {
+      "source": "/api/:path*",
+      "destination": "/api/handler?__atlas_path=:path*"
     }
   ]
 }
