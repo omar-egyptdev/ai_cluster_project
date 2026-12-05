@@ -31,6 +31,6 @@ jobs:
           cache: npm
       - run: npm ci
       - run: node --check server.js
-      - run: node --check "api/[...path].js"
+      - run: node --check "api/handler.js"
       - run: node --check atlas-config.js
       - run: npm test
