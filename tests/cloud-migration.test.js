@@ -15,7 +15,11 @@ test("Vercel deploys the API function instead of launching the local server proc
   assert.match(server, /export async function handleRequest/);
   assert.match(server, /http.createServer\(handleRequest\)/);
   assert.equal(pkg.main, undefined);
-  assert.equal(vercel.rewrites, undefined);
+  assert.deepEqual(vercel.rewrites, [{ source: "/", destination: "/api/status" }]);
+  assert.match(read(".vercelignore"), /^index\\.html$/m);
+  assert.match(read(".vercelignore"), /^bank\\.html$/m);
+  assert.match(read(".vercelignore"), /^login\\.html$/m);
+  assert.match(read(".vercelignore"), /^atlas-config\\.js$/m);
   assert.deepEqual(vercel.rewrites, [{ source: "/", destination: "/api/status" }]);
   assert.match(read(".vercelignore"), /^index\\.html$/m);
   assert.match(read(".vercelignore"), /^bank\\.html$/m);
