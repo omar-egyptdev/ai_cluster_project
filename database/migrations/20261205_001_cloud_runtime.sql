@@ -196,7 +196,7 @@ BEGIN
     SELECT
       p.id,
       p.balance,
-      (p.balance * 100) * v_charge_total AS exact_cents_numerator,
+      (p.balance * 100) * (v_charge_total * 100) AS exact_cents_numerator,
       pool.total_balance_cents
     FROM positive_accounts AS p
     CROSS JOIN pool
@@ -225,7 +225,7 @@ BEGIN
     SELECT
       id,
       (base_cents + CASE
-        WHEN position <= (v_charge_total - allocated_cents)
+        WHEN position <= (v_charge_total * 100 - allocated_cents)
           THEN 1
         ELSE 0
       END) / 100 AS debit
