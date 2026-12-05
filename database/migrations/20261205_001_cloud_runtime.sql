@@ -109,7 +109,7 @@ BEGIN
   WHERE power_match.parts IS NOT NULL;
 
   v_charge_per_second := v_total_kw * 12000::NUMERIC / 3600::NUMERIC;
-  v_charge_total := ROUND(v_charge_per_second * v_elapsed_seconds, 2);
+  v_charge_total := ROUND(v_charge_per_second, 2) * v_elapsed_seconds;
 
   IF v_charge_total <= 0 THEN
     SELECT md5(COALESCE(string_agg(id::TEXT || ':' || balance::TEXT, '|' ORDER BY id), ''))
