@@ -3,9 +3,13 @@
   "name": "atlas-cloud-worker",
   "main": "worker.js",
   "compatibility_date": "2026-12-05",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
   "triggers": {
-    "crons": ["* * * * *"]
+    "crons": [
+      "*/15 * * * *"
+    ]
   },
   "durable_objects": {
     "bindings": [
@@ -18,7 +22,9 @@
   "migrations": [
     {
       "tag": "v1",
-      "new_sqlite_classes": ["AtlasRealtimeHub"]
+      "new_sqlite_classes": [
+        "AtlasRealtimeHub"
+      ]
     }
   ]
 }
