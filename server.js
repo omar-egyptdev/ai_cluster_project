@@ -47,6 +47,35 @@ function sseBroadcast(event, data) {
   }
 }
 
+/* Detect balance edits made directly in PostgreSQL/Neon.
+   The API's own writes already broadcast immediately; this poll also
+   catches changes made outside this Node.js process. */
+let bankBalanceSnapshot = null;
+let bankBalancePollInFlight = false;
+
+async function pollBankBalanceChanges() {
+  if (bankBalancePollInFlight) return;
+  bankBalancePollInFlight = true;
+  try {
+    const { rows } = await pool.query(
+      "SELECT id, balance::text AS balance FROM users ORDER BY id ASC"
+    );
+    const snapshot = JSON.stringify(rows.map(row => [row.id, row.balance]));
+    if (bankBalanceSnapshot === null) {
+      bankBalanceSnapshot = snapshot;
+      return;
+    }
+    if (snapshot !== bankBalanceSnapshot) {
+      bankBalanceSnapshot = snapshot;
+      sseBroadcast("bank", { type: "balances_updated", source: "database" });
+    }
+  } catch (e) {
+    console.error("Bank balance monitor failed:", e.message);
+  } finally {
+    bankBalancePollInFlight = false;
+  }
+}
+
 function parsePowerKW(value) {
   const m = String(value || "").replace(/,/g, "").match(/([\d.]+)\s*(MW|GW|KW)/i);
   if (!m) return 0;
@@ -1019,11 +1048,13 @@ server.listen(PORT, HOST, async () => {
     await ensureSchema();
     await seedIfEmpty();
     await purgeExpiredSessions();
+    await pollBankBalanceChanges();
     const { rows: accountRows } = await pool.query(
       "SELECT username FROM users ORDER BY username ASC"
     );
     await runBillingTick();
     setInterval(runBillingTick, 1000);
+    setInterval(pollBankBalanceChanges, 1500);
     setInterval(purgeExpiredSessions, 60 * 60 * 1000);
     console.log("   Database: connected & ready");
     console.log(`   Accounts: ${accountRows.map((row) => row.username).join(", ")}`);
