@@ -16,6 +16,7 @@ concurrency:
 
 jobs:
   build-and-deploy:
+    if: github.ref == 'refs/heads/main'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -34,6 +35,9 @@ jobs:
           mkdir -p _site
           cp index.html bank.html login.html atlas-config.js _site/
           cp index.html _site/404.html
+          touch _site/.nojekyll
+          test -s _site/index.html
+          test -s _site/atlas-config.js
           test ! -e _site/server.js
           test ! -e _site/package.json
 
