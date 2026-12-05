@@ -408,7 +408,7 @@ function mapUser(r) {
   return {
     id: r.id,
     username: r.username,
-    balance: Number(r.balance)
+    balance: String(r.balance ?? "0")
   };
 }
 function mapTransaction(r) {
@@ -563,7 +563,7 @@ async function getSessionUser(req) {
     return null;
   }
   activeBillingUserId = row.id;
-  return { id: row.id, username: row.username, balance: Number(row.balance) };
+  return { id: row.id, username: row.username, balance: String(row.balance ?? "0") };
 }
 
 async function deleteSession(req) {
@@ -607,7 +607,7 @@ async function handleAuth(req, res, url) {
       user: {
         id: rows[0].id,
         username: rows[0].username,
-        balance: Number(rows[0].balance)
+        balance: String(rows[0].balance ?? "0")
       },
       expiresAt: expiresAt.toISOString()
     });
