@@ -72,8 +72,6 @@ function getBankAudience(data) {
   if (data?.from?.id != null || data?.to?.id != null) {
     return [data.from?.id, data.to?.id].filter((id) => id != null).map(String);
   }
-  // Balance snapshots and billing changes intentionally cause each client to
-  // reload only its own authenticated account balance.
   return null;
 }
 
@@ -238,12 +236,22 @@ export class AtlasRealtimeHub {
         });
       }
 
+      for (const account of result.affectedBalances || []) {
+        if (account?.id == null) continue;
+        this.broadcast("bank", {
+          type: "balance",
+          user: { id: account.id, balance: String(account.balance) },
+          source: "billing"
+        }, [String(account.id)]);
+      }
+
       if (result.processed) {
         this.broadcast("billing", {
           powered: result.powered,
           totalKW: result.totalKW,
           chargePerSecond: result.chargePerSecond,
           chargeTotal: result.chargeTotal,
+          systemBalance: result.systemBalance,
           elapsedSeconds: result.elapsedSeconds
         });
       }
