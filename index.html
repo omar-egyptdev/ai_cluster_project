@@ -9,6 +9,12 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 
+<script>
+(function(){
+  var base = location.pathname.indexOf("/ai_cluster_project/") === 0 ? "/ai_cluster_project/" : "/";
+  document.write('<script src="' + base + 'atlas-config.js"><\\/script>');
+})();
+</script>
 <style>
   :root{
     --bg:#14150f; --surface:#191a14; --surface-2:#1b1c15; --surface-3:#23241c;
@@ -875,9 +881,9 @@
           <div class="balance-exact" id="bal-exact">Exact: $0.00</div>
           <div class="balance-update-status" id="bal-balance-status" aria-live="polite"></div>
           <div class="balance-actions">
-            <button class="primary" onclick="location.href='/bank.html'"><svg class="i"><use href="#i-arrow-right"/></svg>Open banking console</button>
-            <button onclick="location.href='/bank.html#deposit'"><svg class="i"><use href="#i-plus"/></svg>Deposit funds</button>
-            <button onclick="location.href='/bank.html#send'"><svg class="i"><use href="#i-upload"/></svg>Send money</button>
+            <button class="primary" onclick="location.href=window.atlasSitePath('/bank.html')"><svg class="i"><use href="#i-arrow-right"/></svg>Open banking console</button>
+            <button onclick="location.href=window.atlasSitePath('/bank.html#deposit')"><svg class="i"><use href="#i-plus"/></svg>Deposit funds</button>
+            <button onclick="location.href=window.atlasSitePath('/bank.html#send')"><svg class="i"><use href="#i-upload"/></svg>Send money</button>
           </div>
         </div>
         <div class="balancerow">
@@ -1334,7 +1340,7 @@ function animateBalanceValue(el, target, formatter){
   state.frame = requestAnimationFrame(tick);
 }
 
-function redirectToLogin(){ window.location.href = "/login.html"; }
+function redirectToLogin(){ window.location.href = window.atlasSitePath("/login.html"); }
 async function apiFetch(url, opts){
   const r = await fetch(url, opts);
   if(r.status === 401){ redirectToLogin(); throw new Error("not authenticated"); }
@@ -1400,8 +1406,9 @@ function dedupeById(arr){
 }
 
 function navigate(path, replace){
-  if(replace){ history.replaceState({path}, "", path); }
-  else { history.pushState({path}, "", path); }
+  const target = window.atlasSitePath(path);
+  if(replace){ history.replaceState({path}, "", target); }
+  else { history.pushState({path}, "", target); }
   route();
 }
 window.addEventListener("popstate", route);
@@ -1419,7 +1426,7 @@ const STATIC_ROUTES = {
 };
 
 function route(){
-  const path = window.location.pathname.replace(/\/+$/, "") || "/";
+  const path = window.atlasCurrentPath().replace(/\/+$/, "") || "/";
   const parts = path.split("/").filter(Boolean);
 
   if(STATIC_ROUTES[path] !== undefined){
@@ -1566,7 +1573,7 @@ function toggleTheme(){
 
 function connectSSE(){
   try{
-    const es=new EventSource("/api/stream");
+    const es=window.connectAtlasEvents();
     es.addEventListener("hello",(ev)=>{ try{ const d=JSON.parse(ev.data); if(d && d.bootTime) serverBootTime=d.bootTime; }catch(e){} });
     es.addEventListener("clusters",(ev)=>{ applyServerChange("clusters",JSON.parse(ev.data)); });
     es.addEventListener("vms",(ev)=>{ applyServerChange("vms",JSON.parse(ev.data)); });
@@ -1853,7 +1860,7 @@ async function removeCluster(id){
     renderCurrentSort(); renderNetwork(); renderPower(); renderHome();
     toast(gone+" removed from the fleet");
     logEvent("trash",gone+" removed from the cluster fleet");
-    if(window.location.pathname === "/cluster/"+id) navigate("/clusters");
+    if(window.atlasCurrentPath() === "/cluster/"+id) navigate("/clusters");
   }catch(e){ if(e.message!=="not authenticated") toast("Delete failed: "+e.message); }
 }
 async function submitCluster(){
@@ -1998,7 +2005,7 @@ async function removeVm(id){
     renderVms(); renderHome();
     toast(gone+" removed from the VM pool");
     logEvent("trash",gone+" virtual machine removed");
-    if(window.location.pathname === "/vm/"+id) navigate("/vms");
+    if(window.atlasCurrentPath() === "/vm/"+id) navigate("/vms");
   }catch(e){ if(e.message!=="not authenticated") toast("Delete failed: "+e.message); }
 }
 async function submitVm(){
@@ -2071,7 +2078,7 @@ async function toggleVmRun(id){
     toast(updated.name+(next?" started":" stopped"));
     logEvent(next ? "play" : "square", updated.name+(next?" started":" stopped"));
     renderVms();
-    if(window.location.pathname.startsWith("/vm/")) route();
+    if(window.atlasCurrentPath().startsWith("/vm/")) route();
   }catch(e){ if(e.message!=="not authenticated") toast("Toggle failed: "+e.message); }
 }
 function renderVms(){
@@ -2206,7 +2213,7 @@ async function removeNas(id){
     renderNas(); renderHome();
     toast(gone+" removed from the storage pool");
     logEvent("trash",gone+" NAS server removed from the storage pool");
-    if(window.location.pathname === "/nas/"+id) navigate("/nas");
+    if(window.atlasCurrentPath() === "/nas/"+id) navigate("/nas");
   }catch(e){ if(e.message!=="not authenticated") toast("Delete failed: "+e.message); }
 }
 async function submitNas(){
@@ -2752,7 +2759,7 @@ function buildPaletteItems(){
   items.push({icon:"activity", text:"Go to Events", hint:"Tab", action:()=>navigate("/events")});
   items.push({icon:"wallet", text:"Go to Balance", hint:"Tab", action:()=>navigate("/balance")});
   items.push({icon:"user", text:"Go to Account", hint:"Tab", action:()=>navigate("/account")});
-  items.push({icon:"external", text:"Open banking console", hint:"Action", action:()=>location.href="/bank.html"});
+  items.push({icon:"external", text:"Open banking console", hint:"Action", action:()=>location.href=window.atlasSitePath("/bank.html")});
   items.push({icon:"plus", text:"Add new cluster", hint:"Action", action:()=>openAddModal()});
   items.push({icon:"plus", text:"Create new VM", hint:"Action", action:()=>openVmModal()});
   items.push({icon:"plus", text:"Add new NAS server", hint:"Action", action:()=>openNasModal()});
@@ -2949,7 +2956,7 @@ function refreshAll(silent){
       const sp=document.getElementById("spark-load-"+c.id);
       if(sp)sp.innerHTML=sparkline(c.histL,"var(--accent)",100);
     });
-    const path = window.location.pathname;
+    const path = window.atlasCurrentPath();
     if(path.startsWith("/cluster/") || path.startsWith("/network/")) route();
   }
   nasServers.forEach(n=>{
