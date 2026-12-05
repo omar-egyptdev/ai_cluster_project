@@ -144,8 +144,15 @@ async function runBillingTick() {
     if (result.balanceChanged) {
       await sseBroadcast("bank", {
         type: "balances_updated",
-        source: "billing",
+        source: "database",
         balanceHash: result.balanceHash
+      });
+    }
+    if (Array.isArray(result.affectedBalances) && result.affectedBalances.length) {
+      await sseBroadcast("bank", {
+        type: "balances",
+        balances: result.affectedBalances,
+        source: "billing"
       });
     }
     if (result.processed) {
@@ -154,6 +161,7 @@ async function runBillingTick() {
         totalKW: result.totalKW,
         chargePerSecond: result.chargePerSecond,
         chargeTotal: result.chargeTotal,
+        systemBalance: result.systemBalance,
         elapsedSeconds: result.elapsedSeconds
       });
     }
