@@ -66,7 +66,8 @@ jobs:
           root_body="$(cat /tmp/atlas-vercel-root.txt 2>/dev/null || true)"
           echo "Vercel root returned HTTP $root_code"
           test "$root_code" = "200"
-          echo "$root_body" | grep -F '<title>Atlas Cluster Control</title>'
+          echo "$root_body" | grep -F '"status":"online"'
+          echo "$root_body" | grep -F 'This is the backend server of Atlas Cluster Control.'
 
           api_body=""
           api_code="000"
