@@ -758,6 +758,9 @@ async function handleBank(req, res, url) {
   if (!me) return sendJson(res, 401, { error: "not authenticated" });
 
   if (!action && method === "GET") {
+    // Settle any elapsed interval on page load, then return its current rate.
+    const billing = await runBillingTick({ strict: true });
+    const responseMe = await getSessionUser(req) || me;
     const accounts = await pool.query(
       `SELECT id, username, balance FROM users ORDER BY username ASC`
     );
@@ -771,9 +774,15 @@ async function handleBank(req, res, url) {
        LIMIT 50`
     );
     return sendJson(res, 200, {
-      me: me,
+      me: responseMe,
       accounts: accounts.rows.map(mapUser),
-      transactions: tx.rows.map(mapTransaction)
+      transactions: tx.rows.map(mapTransaction),
+      billing: billing ? {
+        powered: billing.powered !== false,
+        chargePerSecond: String(billing.chargePerSecond ?? "0"),
+        systemBalance: String(billing.systemBalance ?? "0"),
+        settledAt: billing.settledAt ?? billing.lastBilledAt ?? null
+      } : null
     });
   }
 
