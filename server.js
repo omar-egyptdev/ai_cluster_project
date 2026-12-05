@@ -76,12 +76,45 @@ async function pollBankBalanceChanges() {
   }
 }
 
-function parsePowerKW(value) {
-  const m = String(value || "").replace(/,/g, "").match(/([\d.]+)\s*(MW|GW|KW)/i);
-  if (!m) return 0;
-  const amount = Number(m[1]);
-  const unit = m[2].toUpperCase();
-  return unit === "GW" ? amount * 1_000_000 : unit === "MW" ? amount * 1_000 : amount;
+const POWER_SCALE_DIGITS = 6;
+const POWER_SCALE = 10n ** BigInt(POWER_SCALE_DIGITS);
+
+function decimalToScaledBigInt(value, scaleDigits = POWER_SCALE_DIGITS) {
+  const match = String(value).trim().match(/^([+-]?)(?:(\\d+)(?:\\.(\\d*))?|\\.(\\d+))(?:e([+-]?\\d+))?$/i);
+  if (!match) throw new Error(`Invalid numeric power value: ${value}`);
+  const sign = match[1] === "-" ? -1n : 1n;
+  const whole = match[2] || "0";
+  const fraction = match[3] ?? match[4] ?? "";
+  const exponent = Number(match[5] || 0);
+  if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 1100) {
+    throw new RangeError("Power exponent is outside the supported precision range.");
+  }
+  const digits = BigInt((whole + fraction).replace(/^0+(?=\\d)/, "") || "0");
+  const shift = exponent - fraction.length + scaleDigits;
+  if (Math.abs(shift) > 1100) throw new RangeError("Power value is outside the supported precision range.");
+  if (shift >= 0) return sign * digits * (10n ** BigInt(shift));
+  const divisor = 10n ** BigInt(-shift);
+  const quotient = digits / divisor;
+  const remainder = digits % divisor;
+  return sign * (quotient + (remainder * 2n >= divisor ? 1n : 0n));
+}
+
+function formatScaledBigInt(value, scaleDigits = POWER_SCALE_DIGITS) {
+  const negative = value < 0n;
+  const absolute = negative ? -value : value;
+  const scale = 10n ** BigInt(scaleDigits);
+  const whole = absolute / scale;
+  const fraction = (absolute % scale).toString().padStart(scaleDigits, "0");
+  return `${negative ? "-" : ""}${whole}.${fraction}`;
+}
+
+function parsePowerKWScaled(value) {
+  const match = String(value || "").replace(/,/g, "").match(/([+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:e[+-]?\\d+)?)\\s*(MW|GW|KW)/i);
+  if (!match) return 0n;
+  const amount = decimalToScaledBigInt(match[1]);
+  const unit = match[2].toUpperCase();
+  const multiplier = unit === "GW" ? 1_000_000n : unit === "MW" ? 1_000n : 1n;
+  return amount * multiplier;
 }
 
 async function runBillingTick() {
@@ -89,13 +122,18 @@ async function runBillingTick() {
   billingInFlight = true;
   try {
     const { rows: clusters } = await pool.query("SELECT power, load FROM clusters");
-    const totalKW = clusters.reduce((sum, cluster) => {
-      const envelope = parsePowerKW(cluster.power);
-      return sum + envelope * (0.55 + 0.45 * Number(cluster.load || 0) / 100);
-    }, 0);
-    const charge = totalKW * POWER_RATE_PER_KWH / 3600;
+    // Fixed-point BigInt avoids scientific-notation parsing and Number precision loss.
+    const totalKWScaled = clusters.reduce((sum, cluster) => {
+      const envelope = parsePowerKWScaled(cluster.power);
+      const load = Number(cluster.load || 0);
+      const loadFactorScaled = 550_000n + BigInt(Math.round(4_500 * load));
+      return sum + (envelope * loadFactorScaled / POWER_SCALE);
+    }, 0n);
+    const chargeScaled = totalKWScaled * BigInt(POWER_RATE_PER_KWH) / 3600n;
+    const totalKW = formatScaledBigInt(totalKWScaled);
+    const charge = formatScaledBigInt(chargeScaled);
 
-    if (charge <= 0) {
+    if (chargeScaled <= 0n) {
       fleetPowered = true;
       return;
     }
@@ -233,7 +271,12 @@ async function ensureSchema() {
   // fairly across ticks instead of repeatedly favoring the same account IDs.
   await pool.query(`
     ALTER TABLE users
-    ADD COLUMN IF NOT EXISTS billing_remainder NUMERIC(1000,1000) NOT NULL DEFAULT 0
+    ADD COLUMN IF NOT EXISTS billing_remainder NUMERIC(1000,100) NOT NULL DEFAULT 0
+  `);
+
+  await pool.query(`
+    ALTER TABLE users
+    ALTER COLUMN billing_remainder TYPE NUMERIC(1000,100)
   `);
 
   await pool.query(`
