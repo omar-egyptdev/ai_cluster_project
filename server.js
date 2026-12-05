@@ -103,14 +103,21 @@ async function runBillingTick() {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      const { rows: users } = await client.query(
-        `SELECT id, username, balance FROM users
-         ORDER BY CASE WHEN id = $1 THEN 0 ELSE 1 END, id ASC
-         FOR UPDATE`,
-        [activeBillingUserId]
+
+      // Lock all accounts before calculating the proportional split so a
+      // concurrent deposit or transfer cannot change the balance pool midway.
+      await client.query("SELECT id FROM users ORDER BY id ASC FOR UPDATE");
+
+      const { rows: totals } = await client.query(
+        `SELECT
+           COALESCE(SUM(balance), 0) >= ROUND($1::numeric, 2) AS sufficient,
+           COALESCE(SUM(balance), 0)::text AS total_balance
+         FROM users
+         WHERE balance > 0`,
+        [charge]
       );
-      const totalBalance = users.reduce((sum, user) => sum + Number(user.balance || 0), 0);
-      if (totalBalance + 1e-9 < charge) {
+
+      if (!totals[0].sufficient || Number(totals[0].total_balance) <= 0) {
         await client.query("ROLLBACK");
         if (fleetPowered) {
           fleetPowered = false;
@@ -119,16 +126,55 @@ async function runBillingTick() {
         return;
       }
 
-      let remaining = charge;
-      for (const user of users) {
-        if (remaining <= 0) break;
-        const available = Number(user.balance || 0);
-        const debit = Math.min(available, remaining);
-        if (debit > 0) {
-          await client.query("UPDATE users SET balance = balance - $1 WHERE id = $2", [debit, user.id]);
-          remaining -= debit;
-        }
-      }
+      // Split the bill in proportion to each account's balance. PostgreSQL
+      // NUMERIC performs the calculations, avoiding JavaScript Number
+      // precision loss for the project's very large account balances.
+      // Any cent-rounding remainder is assigned to the largest account so
+      // the total debited amount exactly matches the rounded bill.
+      await client.query(
+        `WITH positive_accounts AS (
+           SELECT id, balance
+           FROM users
+           WHERE balance > 0
+         ),
+         total AS (
+           SELECT SUM(balance) AS amount
+           FROM positive_accounts
+         ),
+         rounded_shares AS (
+           SELECT
+             p.id,
+             p.balance,
+             ROUND(ROUND($1::numeric, 2) * p.balance / NULLIF(t.amount, 0), 2) AS share
+           FROM positive_accounts p
+           CROSS JOIN total t
+         ),
+         ranked_shares AS (
+           SELECT
+             id,
+             share,
+             ROW_NUMBER() OVER (ORDER BY balance DESC, id ASC) AS position,
+             SUM(share) OVER () AS allocated
+           FROM rounded_shares
+         ),
+         final_shares AS (
+           SELECT
+             id,
+             CASE
+               WHEN position = 1
+                 THEN share + (ROUND($1::numeric, 2) - allocated)
+               ELSE share
+             END AS debit
+           FROM ranked_shares
+         )
+         UPDATE users AS u
+         SET balance = u.balance - f.debit
+         FROM final_shares AS f
+         WHERE u.id = f.id
+           AND f.debit > 0`,
+        [charge]
+      );
+
       await client.query("COMMIT");
       if (!fleetPowered) fleetPowered = true;
       sseBroadcast("bank", { type: "balances_updated", source: "billing" });
