@@ -40,7 +40,7 @@ let billingInFlight = false;
 const sseClients = new Set();
 
 async function sseBroadcast(event, data) {
-  const payload = \`event: \${event}\ndata: \${JSON.stringify(data)}\n\n\`;
+  const payload = "event: " + event + "\ndata: " + JSON.stringify(data) + "\n\n";
   for (const res of sseClients) {
     try { res.write(payload); } catch (e) { sseClients.delete(res); }
   }
