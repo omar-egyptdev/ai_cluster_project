@@ -1698,7 +1698,38 @@ function connectSSE(){
         if(data && data.bootTime) serverBootTime = data.bootTime;
       }catch(e){}
     });
-    es.addEventListener("bank", () => { loadBank(); });
+    es.addEventListener("bank", (ev) => {
+      try{
+        const data=JSON.parse(ev.data || "{}");
+        let updated=null;
+        if(data.type==="balance" && data.user && me &&
+           String(data.user.id)===String(me.id)){
+          updated=data.user;
+        }else if(data.type==="balances" && Array.isArray(data.balances) && me){
+          updated=data.balances.find(item=>String(item.id)===String(me.id)) || null;
+        }
+        if(updated){
+          me.balance=String(updated.balance);
+          const own=accounts.find(account=>String(account.id)===String(me.id));
+          if(own) own.balance=me.balance;
+          renderHero();
+          renderAccounts();
+          renderRecipientOptions();
+          renderBadge();
+          return;
+        }
+      }catch(e){}
+      loadBank();
+    });
+    es.addEventListener("billing", (ev) => {
+      try{
+        const data=JSON.parse(ev.data || "{}");
+        if(data.systemBalance != null){
+          const totalEl=document.getElementById("qs-system");
+          if(totalEl) totalEl.textContent=formatMoney(data.systemBalance);
+        }
+      }catch(e){}
+    });
     es.onerror = () => {};
   }catch(e){}
 }
