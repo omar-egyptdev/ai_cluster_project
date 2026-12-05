@@ -80,7 +80,7 @@ const POWER_SCALE_DIGITS = 6;
 const POWER_SCALE = 10n ** BigInt(POWER_SCALE_DIGITS);
 
 function decimalToScaledBigInt(value, scaleDigits = POWER_SCALE_DIGITS) {
-  const match = String(value).trim().match(/^([+-]?)(?:(\\d+)(?:\\.(\\d*))?|\\.(\\d+))(?:e([+-]?\\d+))?$/i);
+  const match = String(value).trim().match(/^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:e([+-]?\d+))?$/i);
   if (!match) throw new Error(`Invalid numeric power value: ${value}`);
   const sign = match[1] === "-" ? -1n : 1n;
   const whole = match[2] || "0";
@@ -89,7 +89,7 @@ function decimalToScaledBigInt(value, scaleDigits = POWER_SCALE_DIGITS) {
   if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 1100) {
     throw new RangeError("Power exponent is outside the supported precision range.");
   }
-  const digits = BigInt((whole + fraction).replace(/^0+(?=\\d)/, "") || "0");
+  const digits = BigInt((whole + fraction).replace(/^0+(?=\d)/, "") || "0");
   const shift = exponent - fraction.length + scaleDigits;
   if (Math.abs(shift) > 1100) throw new RangeError("Power value is outside the supported precision range.");
   if (shift >= 0) return sign * digits * (10n ** BigInt(shift));
@@ -109,7 +109,7 @@ function formatScaledBigInt(value, scaleDigits = POWER_SCALE_DIGITS) {
 }
 
 function parsePowerKWScaled(value) {
-  const match = String(value || "").replace(/,/g, "").match(/([+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:e[+-]?\\d+)?)\\s*(MW|GW|KW)/i);
+  const match = String(value || "").replace(/,/g, "").match(/([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\s*(MW|GW|KW)/i);
   if (!match) return 0n;
   const amount = decimalToScaledBigInt(match[1]);
   const unit = match[2].toUpperCase();
