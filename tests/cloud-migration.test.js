@@ -16,7 +16,7 @@ test("Vercel deploys the API function instead of launching the local server proc
   assert.match(server, /http.createServer\(handleRequest\)/);
   assert.equal(pkg.main, undefined);
   assert.equal(vercel.rewrites, undefined);
-  assert.match(server, /requestPath === "\/" \\|\\| requestPath === "\/api\/status"/);
+  assert.deepEqual(vercel.routes, [{ src: "^/$", methods: ["GET"], dest: "/api/status" }]);
 });
 
 test("existing VM data is preserved by additive schema changes", () => {
@@ -96,7 +96,7 @@ test("Vercel root status is independent of Neon and scheduler access is authenti
   assert.match(server, /api\/internal\/billing\/tick/);
 });
 
-test("CI smoke tests exercise Vercel API status and Cloudflare health endpoints", () => {
+test("CI smoke tests exercise Vercel root status and Cloudflare health endpoints", () => {
   const workflow = read(".github/workflows/validate-cloud-migration.yml");
   assert.match(workflow, /Smoke test Vercel preview status endpoint/);
   assert.match(workflow, /BASE="https:\/\/atlas-cluster-control-git-cloud-migratio-6ee036-omar782projects\.vercel\.app"/);
