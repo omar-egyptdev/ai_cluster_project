@@ -1164,10 +1164,14 @@ async function ensureInitialized() {
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not configured");
   if (!initializationPromise) {
     initializationPromise = (async () => {
-      await ensureSchema();
-      await seedIfEmpty();
-      await purgeExpiredSessions();
-      await pollBankBalanceChanges();
+      if (process.env.VERCEL) {
+        await applyMigrations();
+      } else {
+        await ensureSchema();
+        await seedIfEmpty();
+        await purgeExpiredSessions();
+        await pollBankBalanceChanges();
+      }
     })();
   }
   try {
@@ -1196,6 +1200,13 @@ export async function handleRequest(req, res) {
 
   try {
     await ensureInitialized();
+    if (process.env.VERCEL && !String(req.url || "").startsWith("/api/")) {
+      return sendJson(res, 200, {
+        service: "Atlas Cluster Control API",
+        status: "online",
+        frontend: "GitHub Pages"
+      });
+    }
     return await requestHandler(req, res);
   } catch (error) {
     console.error("Atlas request failed:", error.message);
