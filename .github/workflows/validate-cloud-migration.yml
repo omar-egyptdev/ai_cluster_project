@@ -55,3 +55,27 @@ jobs:
 
       - name: Run Atlas migration checks
         run: npm test
+
+      - name: Smoke test Vercel preview status endpoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL="https://atlas-cluster-control-git-cloud-migratio-6ee036-omar782projects.vercel.app/"
+          response=""
+          for attempt in $(seq 1 18); do
+            if response="$(curl --connect-timeout 10 --max-time 20 -fsS "$URL")"; then
+              break
+            fi
+            echo "Vercel preview is not ready yet (attempt $attempt/18)."
+            sleep 5
+          done
+          test -n "$response"
+          echo "$response" | grep -F '"status":"online"'
+          echo "$response" | grep -F 'This is the backend server of Atlas Cluster Control.'
+
+      - name: Smoke test deployed Cloudflare Worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          response="$(curl --connect-timeout 10 --max-time 20 -fsS "https://atlas-cloud-worker.omar-refat7815.workers.dev/health")"
+          echo "$response" | grep -F '"service":"atlas-cloud-worker"'
