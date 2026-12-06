@@ -1572,6 +1572,17 @@ function toggleTheme(){
   lsSave(LS_THEME,light?"light":"dark");
 }
 
+function startBankBalancePolling(){
+  const refresh = () => {
+    if(document.visibilityState === "visible") loadBankFromServer();
+  };
+  window.setInterval(refresh, 2500);
+  document.addEventListener("visibilitychange", () => {
+    if(document.visibilityState === "visible") refresh();
+  });
+  window.addEventListener("focus", refresh);
+}
+
 function connectSSE(){
   if (!["localhost", "127.0.0.1"].includes(window.location.hostname)) return;
   try{
@@ -3022,6 +3033,7 @@ document.addEventListener("keydown", (e)=>{
   await loadBankFromServer();
   if(typeof window.hidePageLoader === "function") window.hidePageLoader();
   connectSSE();
+  startBankBalancePolling();
 
   updateUptimeClock();
   clockTimer = setInterval(updateUptimeClock, 1000);
