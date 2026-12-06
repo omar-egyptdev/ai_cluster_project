@@ -1690,6 +1690,17 @@ function updateUptimeClock(){
   el.textContent = `${d}d ${h}h ${m}m ${sec}s`;
 }
 
+function startBankBalancePolling(){
+  const refresh = () => {
+    if(document.visibilityState === "visible") loadBank();
+  };
+  window.setInterval(refresh, 2500);
+  document.addEventListener("visibilitychange", () => {
+    if(document.visibilityState === "visible") refresh();
+  });
+  window.addEventListener("focus", refresh);
+}
+
 function connectSSE(){
   if (!["localhost", "127.0.0.1"].includes(window.location.hostname)) return;
   try{
@@ -1823,6 +1834,7 @@ document.addEventListener("keydown", (e)=>{
   await loadBank();
   if(typeof window.hidePageLoader === "function") window.hidePageLoader();
   connectSSE();
+  startBankBalancePolling();
 
   updateUptimeClock();
   setInterval(updateUptimeClock, 1000);
